@@ -42,6 +42,11 @@ from technical_analysis_service.scripts.Common.schedule_guard import skip_if_wee
 
 IST = pytz.timezone("Asia/Kolkata")
 MARKET_CLOSE_IST = dtime(15, 35)
+# 5-minute candle window: 9:15 through the 15:25 bar (the last full candle,
+# closing at 15:30) -- 75 bars a session, matching backfill_underlying.py.
+CANDLE_FIRST = dtime(9, 15)
+CANDLE_LAST = dtime(15, 25)
+CANDLE_COMPANIONS = ("BANKNIFTY",)
 
 
 def _default_end_date() -> date:
@@ -138,10 +143,17 @@ def run_supabase_daily_market_refresh(
         summary = db.upsert_underlying_snapshots(rows)
 
         # ── 5-minute candles for the underlying (UnderlyingCandle5m) ──────────
+        # BANKNIFTY candles are research/backtest inputs alongside NIFTY, so
+        # they ride along with a NIFTY refresh (as the breadth step below does
+        # for BANKNIFTY daily closes) without adding BANKNIFTY features.
+        candle_symbols = list(symbols)
+        if "NIFTY" in candle_symbols:
+            candle_symbols += [s for s in CANDLE_COMPANIONS if s not in candle_symbols]
         rows_5m: list[tuple] = []
-        for symbol in symbols:
+        for symbol in candle_symbols:
             watched_row = watched_by_symbol.get(symbol)
             if not watched_row or not watched_row.instrument_token:
+                print(f"[WARN] No active WatchedInstrument token for {symbol}; 5-min candles skipped")
                 continue
             try:
                 candles_5m = kite_client.kite.historical_data(
@@ -157,7 +169,7 @@ def run_supabase_daily_market_refresh(
                 continue
             for c in candles_5m:
                 c_dt = c["date"].replace(tzinfo=None)
-                if c_dt.time() < dtime(9, 15) or c_dt.time() > dtime(15, 15):
+                if c_dt.time() < CANDLE_FIRST or c_dt.time() > CANDLE_LAST:
                     continue
                 rows_5m.append((
                     symbol,
