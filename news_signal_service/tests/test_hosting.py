@@ -125,7 +125,7 @@ def _fixture_report():
 
 def test_report_lists_every_seed_and_dedupes_each_story_with_its_other_outlets():
     report = _fixture_report()
-    assert len(report) == len(SEEDS) == 61
+    assert len(report) == len(SEEDS) == 62
     by_id = {s["seed_id"]: s for s in report}
     e05 = by_id["E05"]
     assert e05["score"] < -0.5 and e05["events_judged"] == 1 and e05["events_scored"] == 1
@@ -141,7 +141,7 @@ def test_include_modes_choose_which_judged_items_are_listed():
     report = _fixture_report()
     counts = {mode: sum(len(s["articles"]) for s in filter_report(report, mode)) for mode in ("scored", "relevant", "all")}
     assert counts == {"scored": 2, "relevant": 3, "all": 3}
-    assert len(filter_report(report, "scored")) == 61  # seeds are always kept
+    assert len(filter_report(report, "scored")) == 62  # seeds are always kept
     with pytest.raises(ValueError):
         filter_report(report, "nope")
 
@@ -168,7 +168,7 @@ def test_csv_has_a_bom_all_seeds_and_the_final_score_on_every_row():
 
 def test_seed_view_is_one_row_per_seed():
     rows = list(csv.DictReader(io.StringIO(signal_to_csv(_payload(), view="seeds").decode("utf-8-sig"))))
-    assert len(rows) == 61 and next(r for r in rows if r["seed_id"] == "E05")["top_headline"].startswith("Brent")
+    assert len(rows) == 62 and next(r for r in rows if r["seed_id"] == "E05")["top_headline"].startswith("Brent")
     with pytest.raises(ValueError):
         signal_to_csv(_payload(), view="x")
 
@@ -269,7 +269,7 @@ def test_post_run_is_asynchronous_then_results_and_csv_are_downloadable(api):
     assert job["result_url"] == "/v1/signal/2026-11-10" and job["score"] == -0.42
 
     data = api.get("/v1/signal/2026-11-10", headers=H).json()
-    assert data["score"] == -0.42 and len(data["seeds"]) == 61
+    assert data["score"] == -0.42 and len(data["seeds"]) == 62
     assert sum(len(s["articles"]) for s in data["seeds"]) == 3  # include=relevant is the default
     assert sum(len(s["articles"]) for s in api.get("/v1/signal/2026-11-10?include=scored", headers=H).json()["seeds"]) == 2
 
@@ -279,6 +279,9 @@ def test_post_run_is_asynchronous_then_results_and_csv_are_downloadable(api):
     assert csv_response.content.startswith(b"\xef\xbb\xbf") and b"final_score" in csv_response.content
     seeds_csv = api.get("/v1/signal/2026-11-10/csv?view=seeds", headers=H)
     assert 'news_signal_2026-11-10_seeds.csv' in seeds_csv.headers["content-disposition"]
+    filtered = api.get("/v1/signal/2026-11-10/csv/filtered", headers=H)
+    assert filtered.status_code == 200 and 'news_filtered_2026-11-10.csv' in filtered.headers["content-disposition"]
+    assert api.get("/v1/signal/2025-01-01/csv/filtered", headers=H).status_code == 404
     assert api.get("/v1/runs", headers=H).json()[0]["job_id"] == job["job_id"]
 
 

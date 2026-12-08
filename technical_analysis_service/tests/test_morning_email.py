@@ -64,6 +64,9 @@ def test_news_attachment_failures_become_a_note(monkeypatch):
     data, note = morning.fetch_news_csv(D)
     assert data and "2 rows" in note
     assert seen["url"] == "http://news.internal:8080/v1/signal/2026-11-17/csv" and seen["headers"] == {"X-API-Key": "k"}
+    data, note = morning.fetch_news_csv(D, "csv/filtered", "news_filtered_2026-11-17.csv", "left out")
+    assert seen["url"] == "http://news.internal:8080/v1/signal/2026-11-17/csv/filtered"
+    assert note == "Attached: news_filtered_2026-11-17.csv (2 rows: left out)."
 
 
 def test_resend_payload_and_misconfiguration(monkeypatch):

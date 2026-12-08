@@ -30,7 +30,10 @@ DEFAULTS: dict[str, Any] = {
         "ranking": {"coverage_weight": 0.25, "p2_weight": 0.8},
         "strip_words": ["NIFTY"],
     },
+    "aggregation": {"group_mode": "breadth", "group_weights": {}, "persistence": 0.5, "persistence_days": 3},
+    "market_anchor": {"contradiction_factor": 0.25, "price_min_nifty_pct": 0.1, "price_confidence": 0.8, "rules": {}},
 }
+GROUP_MODES = ("breadth", "decay")
 
 
 @dataclass(frozen=True)
@@ -58,6 +61,14 @@ class Tuning:
     rank_coverage_weight: float
     rank_p2_weight: float
     strip_words: tuple[str, ...]
+    agg_group_mode: str = "breadth"
+    agg_group_weights: dict[str, float] | None = None
+    agg_persistence: float = 0.5
+    agg_persistence_days: int = 3
+    anchor_contradiction_factor: float = 0.25
+    anchor_rules: tuple = ()  # tuple[AnchorRule, ...]
+    anchor_price_min_nifty_pct: float = 0.1  # a price move implying less NIFTY move than this scores nothing
+    anchor_price_confidence: float = 0.8  # confidence of a price entry (prices are facts; the beta is the uncertain part)
 
     def dedupe_threshold(self, kind: str) -> float:
         return self.dense_dedupe if kind == "dense" else self.sparse_dedupe
@@ -75,7 +86,10 @@ def _merge(base: dict, override: dict) -> dict:
 
 def build_tuning(raw: dict[str, Any] | None) -> Tuning:
     cfg = _merge(DEFAULTS, raw or {})
-    llm, un, rel, sim = cfg["llm"], cfg["unseeded"], cfg["relevance"], cfg["similarity"]
+    llm, un, rel, sim, agg = cfg["llm"], cfg["unseeded"], cfg["relevance"], cfg["similarity"], cfg["aggregation"]
+    mode = str(agg["group_mode"]).strip().lower()
+    if mode not in GROUP_MODES:
+        raise ValueError(f"aggregation.group_mode must be one of {GROUP_MODES}, got {mode!r}")
     return Tuning(
         llm_batch_size=int(llm["batch_size"]),
         llm_content_chars=int(llm["content_chars"]),
@@ -100,7 +114,29 @@ def build_tuning(raw: dict[str, Any] | None) -> Tuning:
         rank_coverage_weight=float(sim["ranking"]["coverage_weight"]),
         rank_p2_weight=float(sim["ranking"]["p2_weight"]),
         strip_words=tuple(str(w) for w in sim["strip_words"]),
+        agg_group_mode=mode,
+        agg_group_weights={str(k).strip().upper(): float(v) for k, v in (agg["group_weights"] or {}).items()},
+        agg_persistence=float(agg["persistence"]),
+        agg_persistence_days=int(agg["persistence_days"]),
+        anchor_contradiction_factor=float(cfg["market_anchor"]["contradiction_factor"]),
+        anchor_rules=_anchor_rules(cfg["market_anchor"]["rules"] or {}),
+        anchor_price_min_nifty_pct=float(cfg["market_anchor"]["price_min_nifty_pct"]),
+        anchor_price_confidence=float(cfg["market_anchor"]["price_confidence"]),
     )
+
+
+def _anchor_rules(raw: dict) -> tuple:
+    from app.pipeline.market_anchor import AnchorRule
+
+    rules = []
+    for group, rule in raw.items():
+        bearish_when = str(rule["bearish_when"]).strip().lower()
+        if bearish_when not in ("up", "down"):
+            raise ValueError(f"market_anchor.rules.{group}.bearish_when must be 'up' or 'down'")
+        rules.append(AnchorRule(str(group).strip().upper(), str(rule["symbol"]).strip(), bearish_when, float(rule["min_move_pct"]),
+                                seed=str(rule.get("seed") or "").strip().upper(), nifty_beta=float(rule.get("nifty_beta") or 0.0),
+                                label=str(rule.get("label") or "").strip()))
+    return tuple(rules)
 
 
 def load_tuning(path: Path | None = None) -> Tuning:

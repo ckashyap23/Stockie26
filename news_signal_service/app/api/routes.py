@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from app.config import Settings, get_settings
-from app.export import signal_to_csv
+from app.export import filtered_to_csv, signal_to_csv
 from app.jobs import JobBusy, JobManager, default_runner
 from app.pipeline.ingest_job import run_ingest
 from app.pipeline.seeds import load_seeds, load_sources
@@ -149,6 +149,19 @@ def download_signal_csv(
     return Response(
         content=signal_to_csv(payload, view, _check_include(include)), media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="news_signal_{target_date}{suffix}.csv"'},
+    )
+
+
+@v1.get("/signal/{target_date}/csv/filtered", tags=["signal"])
+def download_filtered_csv(target_date: date, settings: Settings = Depends(get_settings)) -> Response:
+    """Every headline in the window that is NOT in the articles CSV, with the stage that removed it and why (app/filtered.py).
+    Signals stored before this column existed return a header-only CSV."""
+    payload = _store(settings).load(target_date)
+    if payload is None:
+        raise HTTPException(404, f"No stored signal for {target_date}. Run POST /v1/signal/run first.")
+    return Response(
+        content=filtered_to_csv(payload), media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="news_filtered_{target_date}.csv"'},
     )
 
 

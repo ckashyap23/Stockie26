@@ -131,6 +131,10 @@ class GroupSignal:
     score: float  # signed, -1..1, after correlated-channel discounting
     raw_sum: float  # what a naive sum of the channels would have given
     seeds: list[str] = field(default_factory=list)
+    unadjusted: float | None = None  # score before the persistence discount (the next days' history reads this)
+    persistence_factor: float = 1.0  # 1.0 = all news; lower = a standing story the market already holds
+    weight: float = 1.0  # this group's weight in the final sum (tuning.yaml aggregation.group_weights)
+    market_factor: float = 1.0  # < 1.0 = the group's own instrument moved the other way over the window (market anchor)
 
 
 @dataclass
@@ -159,6 +163,7 @@ class SignalResult:
     as_of: str = ""  # cutoff the evidence was restricted to
     evidence: list[dict[str, Any]] = field(default_factory=list)  # judged event clusters, strongest first
     seeds: list[dict[str, Any]] = field(default_factory=list)  # every seed: score + its deduplicated news events (app/report.py)
+    filtered: list[dict[str, Any]] = field(default_factory=list)  # headlines left out of the main CSV, with stage + reason (app/filtered.py)
     judge_summary: dict[str, Any] = field(default_factory=dict)  # rules/llm counts, LLM calls, vetoes, unscored, errors
     run_id: str = ""  # <date>/<HHMMSS>: folder under DATA_DIR/runs holding every stage's artifacts
 

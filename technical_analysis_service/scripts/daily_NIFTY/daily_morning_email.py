@@ -126,14 +126,16 @@ def fetch_trades(db, trade_date: date, symbol: str, model_version: str) -> list[
     )
 
 
-def fetch_news_csv(trade_date: date) -> tuple[bytes | None, str]:
+def fetch_news_csv(trade_date: date, path: str = "csv", filename: str | None = None,
+                   what: str = "each article with its Gemini score and seed") -> tuple[bytes | None, str]:
     """Return (csv bytes or None, one-line note for the email body). Never raises."""
+    filename = filename or f"news_articles_{trade_date.isoformat()}.csv"
     base = (os.getenv("NEWS_SERVICE_URL") or "").strip().rstrip("/")
     key = (os.getenv("NEWS_API_KEY") or "").strip()
     if not base or not key:
         return None, "News article attachment unavailable: NEWS_SERVICE_URL / NEWS_API_KEY are not set on this service."
     try:
-        response = requests.get(f"{base}/v1/signal/{trade_date.isoformat()}/csv", headers={"X-API-Key": key}, timeout=60)
+        response = requests.get(f"{base}/v1/signal/{trade_date.isoformat()}/{path}", headers={"X-API-Key": key}, timeout=60)
     except requests.RequestException as exc:
         return None, f"News article attachment unavailable: could not reach the news service ({type(exc).__name__})."
     if response.status_code == 404:
@@ -141,7 +143,7 @@ def fetch_news_csv(trade_date: date) -> tuple[bytes | None, str]:
     if response.status_code != 200:
         return None, f"News article attachment unavailable: the news service answered {response.status_code}."
     rows = max(0, response.content.count(b"\n") - 1)
-    return response.content, f"Attached: news_articles_{trade_date.isoformat()}.csv ({rows} rows: each article with its Gemini score and seed)."
+    return response.content, f"Attached: {filename} ({rows} rows: {what})."
 
 
 def main() -> int:
@@ -166,11 +168,17 @@ def main() -> int:
         db.close()
 
     csv_bytes, note = fetch_news_csv(trade_date)
+    filtered_name = f"news_filtered_{trade_date.isoformat()}.csv"
+    filtered_bytes, filtered_note = fetch_news_csv(
+        trade_date, "csv/filtered", filtered_name, "every headline left out of the score, with the stage that removed it")
+    if filtered_bytes:
+        note = f"{note}" + chr(10) + filtered_note
     subject, text, page = build_message(trade_date, symbol, summary, trades, note)
     if args.dry_run:
         print(subject + "\n\n" + text)
         return 0
-    attachments = [(f"news_articles_{trade_date.isoformat()}.csv", csv_bytes)] if csv_bytes else None
+    attachments = [(name, data) for name, data in ((f"news_articles_{trade_date.isoformat()}.csv", csv_bytes),
+                                                   (filtered_name, filtered_bytes)) if data] or None
     try:
         message_id = mailer.send_email(subject, text, page, attachments)
     except RuntimeError as exc:

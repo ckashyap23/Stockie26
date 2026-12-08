@@ -128,7 +128,7 @@ def test_the_trustworthy_source_represents_an_event_when_similarity_ties():
 
 # --- 4. freshness + provenance (decided vs expected) ----------------------------------------------------------------------------
 def test_prompt_v2_asks_for_freshness_and_provenance_and_the_parser_reads_it():
-    assert PROMPT_VERSION == "v5" and "event_status" in SYSTEM_PROMPT and "set to" in SYSTEM_PROMPT and "provenance" in SYSTEM_PROMPT and "unverified" in SYSTEM_PROMPT
+    assert PROMPT_VERSION == "v6" and "event_status" in SYSTEM_PROMPT and "set to" in SYSTEM_PROMPT and "provenance" in SYSTEM_PROMPT and "unverified" in SYSTEM_PROMPT
     parsed, _ = parse_response(json.dumps({"results": [
         {"id": 1, "event_status": "occurred", "relates": True, "provenance": "Unverified"},
         {"id": 2, "event_status": "occurred", "relates": True, "provenance": "gibberish"},
@@ -155,7 +155,7 @@ def test_new_judgements_carry_the_event_id(tmp_path):
 
 # --- 5. heavyweight corporate events ------------------------------------------------------------------------------------------------
 def test_heavyweight_listing_seed_exists_needs_a_named_heavyweight_and_ignores_ipo_chatter():
-    assert len(SEEDS) == 61 and "C07" in RULES.required_seeds and BY_ID["C07"].shock_group == "INDIA_CORP"
+    assert len(SEEDS) == 62 and "C07" in RULES.required_seeds and BY_ID["C07"].shock_group == "INDIA_CORP"
     art = Article("j", "Indian Express", "u", "How Jio's listing pushed Reliance past Tatas and Adanis", "", NOW, NOW, "india", "rss")
     got = match_articles([art], SEEDS, company_rules=RULES)
     assert any(m.seed_id == "C07" and "Reliance Industries" in m.heavyweights for m in got)

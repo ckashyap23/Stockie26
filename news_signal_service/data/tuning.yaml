@@ -43,6 +43,36 @@ similarity:
   max_events_to_judge: 120    # strongest-similarity events only, per run (bounds body fetches and LLM calls; each event costs LLM quota)
   strip_words: [NIFTY]        # generic words removed from seed text ('NIFTY heavyweight earnings' attracts every market wrap)
 
+# How judged items roll up into the score (app/pipeline/aggregate.py explains the formula).
+aggregation:
+  # breadth: intensity-weighted mean x (1 + ln n) per shock group, so a broad consensus is not outvoted by one strong claim
+  #          (Nov 2026: 19 "oil falls" items lost to one "tanker struck" claim under decay). decay: legacy, strongest item dominates.
+  group_mode: breadth
+  group_weights:      # final-sum weight per shock group (default 1.0)
+    FX_FLOWS: 1.5     # foreign flows are the marginal buyer of NIFTY large caps (record Nov 2026 inflows drove the rally)
+  persistence: 0.5    # a group pointing the same way as its mean over the previous days counts (1 - this x |mean|): standing stories
+  persistence_days: 3 # (oil above $100, yields near 5%) are re-reported daily but already priced; 0 disables
+
+# Price anchor + price-move scoring (app/pipeline/market_anchor.py; on/off with MARKET_ANCHOR_ENABLED). Over the news window
+# (previous 15:30 IST -> cutoff) each rule's instrument move is read from Yahoo Finance (hourly bars).
+#   Scoring: a rule with `seed` + `nifty_beta` adds one "price_move" entry to its group, every run with a price: implied NIFTY move =
+#            nifty_beta x instrument move (%), mapped to intensity on the prompt's anchors (0.1% -> 0.1, 0.5% -> 0.5, 1% -> 0.8, 2% -> 1.0).
+#            Headlines judged as a completed move (event_status market_move) on that seed stop scoring and explain the entry instead.
+#            Below price_min_nifty_pct of implied NIFTY move the entry is zero. Refit the betas with
+#            python -m app.calibration.fit_price_betas  (NIFTY open gap regressed on the same window's moves, ~2 years of hourly bars).
+#   Check:   a group whose HEADLINES point against a move of at least min_move_pct count contradiction_factor of themselves
+#            (price entries are never damped). A failed fetch: no entry, the headlines keep their LLM scores.
+market_anchor:
+  contradiction_factor: 0.25
+  price_min_nifty_pct: 0.1   # implied NIFTY move below this -> no signal (intensity anchor 0.1)
+  price_confidence: 0.8      # prices are facts; the beta is the uncertain part
+  # nifty_beta fitted 2026-12-08 on 486 sessions (Dec 2024 - Dec 2026), joint R^2 0.51; refit with the command above.
+  rules:
+    OIL_GEO:      {symbol: "BZ=F",  bearish_when: up,   min_move_pct: 2.0, seed: E05, nifty_beta: 0.04, label: "Brent futures"}
+    GLOBAL_RATES: {symbol: "^TNX",  bearish_when: up,   min_move_pct: 2.0, seed: R04, nifty_beta: 0, label: "US 10-year yield"}  # beta 0: no price entry (fit Dec 2026: t=-0.5 once S&P is in; R04 headlines keep LLM scores). Check still runs.
+    GLOBAL_RISK:  {symbol: "ES=F",  bearish_when: down, min_move_pct: 0.8, seed: R03, nifty_beta: 0.309, label: "S&P 500 futures"}
+    FX_FLOWS:     {symbol: "INR=X", bearish_when: up,   min_move_pct: 0.4, seed: R02, nifty_beta: 0.792, label: "USD/INR"}  # up = weaker rupee
+
 # Keyword scoring of a headline against a seed's aliases.
 relevance:
   alias_in_title: 1.0        # alias found in the headline

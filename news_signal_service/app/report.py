@@ -12,10 +12,10 @@ from app.domain import ImpactJudgement, RelevantArticle, SeedEvent
 
 # which judged items to show, by status: scored = moved the score; relevant = also real events judged zero for a stated reason;
 # all = everything the LLM looked at (including "not about this seed" and commentary).
-SCORED = {"scored"}
+SCORED = {"scored", "price_move"}  # price_move = an instrument's move over the window, scored directly (app/pipeline/market_anchor.py)
 # Real-looking items that were judged and zeroed for a stated reason (the CSV's event_status / evidence columns say why). Left out:
 # "not_about_seed" (adjacent topics, the bulk of the vetoes) and "commentary" - both only under include=all.
-RELEVANT = SCORED | {"priced_in", "no_direction", "expectation", "unverified",
+RELEVANT = SCORED | {"price_explained", "priced_in", "no_direction", "expectation", "unverified",
                      "scheduled_or_expected", "opinion_or_forecast", "wrap_or_preview", "official_remarks", "background", "market_move"}
 INCLUDE_MODES = {"scored": SCORED, "relevant": RELEVANT, "all": None}
 
@@ -36,6 +36,10 @@ def build_seed_report(
     per_seed: dict[str, list[dict]] = {}
     for j in judgements:
         r = rel_by_key.get((j.article_id, j.seed_id))
+        if r is None and j.details.get("status") == "price_move":
+            row = row_by_key.get((j.article_id, j.seed_id), {})
+            per_seed.setdefault(j.seed_id, []).append(_price_row(j, row))
+            continue
         if r is None:
             continue
         cluster = clusters_by_id.get(r.cluster_id)
@@ -86,8 +90,22 @@ def build_seed_report(
     return report
 
 
+def _price_row(j: ImpactJudgement, row: dict) -> dict:
+    """A price entry has no article: its 'headline' is the instrument's move, its evidence the headline that explains it."""
+    d = j.details
+    title = j.rationale.split("] ", 1)[-1].split(" over the window", 1)[0]
+    return {
+        "headline": title, "source": "Yahoo Finance (price)", "url": f"https://finance.yahoo.com/quote/{d.get('price_symbol', '')}",
+        "published_at": "", "status": "price_move", "direction": j.direction, "intensity": j.intensity, "confidence": j.confidence,
+        "signal": round(j.direction * j.intensity, 4), "contribution": row.get("counted", 0.0), "event_weight": row.get("event_weight", 1.0),
+        "provenance": "market_data", "event_status": "market_move", "relation_confidence": 1.0, "evidence": d.get("evidence", ""),
+        "surprise": "not_applicable", "source_weight": 1.0, "match_score": 1.0, "event_headlines": d.get("explained_count", 0),
+        "event_outlets": 0, "other_outlets": [], "related": [], "rationale": j.rationale.split("] ", 1)[-1], "_cluster": j.cluster_id,
+    }
+
+
 def _entry(seed_id: str, family: str, event_type: str, group: str, score: float, articles: list[dict]) -> dict:
-    scored = [a for a in articles if a["status"] == "scored"]
+    scored = [a for a in articles if a["status"] == "scored" or (a["status"] == "price_move" and a["signal"])]
     clusters = {a["_cluster"] for a in articles}
     for a in articles:
         a.pop("_cluster", None)

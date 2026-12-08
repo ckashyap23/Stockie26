@@ -22,8 +22,9 @@ seeds -> headlines -> dedupe -> seed match -> full text -> LLM judge -> aggregat
 
 ## Pipeline
 
-1. **Seeds** - `data/event_seeds.csv` (61 events, one row each: aliases, priority, `LLM guidance`, `Shock group`, `Exclude cues`, optional `Context terms`). Includes oil price
-   moves (E05), FII/FPI flows (R01), rupee moves (R02), global equity risk-off/rally (R03) and dollar/US-yield spikes (R04), and heavyweight listings/demergers/stake sales (C07).
+1. **Seeds** - `data/event_seeds.csv` (62 events, one row each: aliases, priority, `LLM guidance`, `Shock group`, `Exclude cues`, optional `Context terms`). Includes oil price
+   moves (E05), FII/FPI flows (R01), rupee moves (R02), global equity risk-off/rally (R03), dollar/US-yield spikes (R04), global fund rotation
+   and country allocation calls on India (R05), and heavyweight listings/demergers/stake sales (C07).
 2. **Headlines** - `data/feeds.yaml` (18 publishers / 21 feeds, P1/P2, `body: full|headline`, rights notes).
    Every run is recorded in a **timestamped archive** (`DATA_DIR/archive.sqlite3`): first publication, first
    ingestion, revisions. Only items first published by the 08:30 IST cutoff are used (window: 15:30 D-1 to 08:30 D).
@@ -36,9 +37,17 @@ seeds -> headlines -> dedupe -> seed match -> full text -> LLM judge -> aggregat
    hypothesis, guardrail and guidance and returns *relates to the seed?*, direction, size (intensity), confidence, surprise
    (beat/miss/in line) and whether it is commentary or already priced in. Anything that is not a clear, related, non-commentary,
    not-priced-in event scores exactly zero. See "LLM judge" below. There is no keyword/cue scoring path: cues are filters only (below).
-5. **Aggregate** (`aggregate.py`): confidence is a **gate** (below `MIN_CONFIDENCE` -> 0), not a multiplier.
-   Seeds sharing a `shock_group` are one shock: the k-th strongest counts `GROUP_DECAY**k`. Groups sum, then
-   `score = tanh(raw / AGGREGATE_SCALE)`.
+5. **Aggregate** (`aggregate.py`; knobs in `tuning.yaml` `aggregation` and `market_anchor`): confidence is a **gate** (below
+   `MIN_CONFIDENCE` -> 0), not a multiplier. Seeds sharing a `shock_group` are one shock, scored by **breadth**: the intensity-weighted mean
+   of the group's signals x (1 + ln n), so one strong claim cannot outvote a broad opposite consensus (`group_mode: decay` restores the old
+   strongest-item-dominates rule). A group pointing the same way as over the previous 3 stored days is a standing story and counts
+   (1 - 0.5 x |that mean|) (**persistence**). The **price anchor** compares each of OIL_GEO, GLOBAL_RATES, GLOBAL_RISK and FX_FLOWS with its
+   instrument's move over the window (Brent, US 10-year, S&P futures, USD/INR from Yahoo Finance; `MARKET_ANCHOR_ENABLED`); a group whose
+   headlines contradict a clear move counts 0.25 of itself. **Price moves are scored directly**: Brent (E05), S&P futures (R03) and
+   USD/INR (R02) each add one `price_move` entry, implied NIFTY move = `nifty_beta` x instrument move, mapped to intensity on the prompt's
+   anchors; headlines judged as that completed move become `price_explained` (shown as the entry's evidence, not scored). Price entries are
+   never discounted by persistence or the anchor. Refit the betas with `python -m app.calibration.fit_price_betas [--write]`.
+   Groups sum with `group_weights` (FX_FLOWS 1.5), then `score = tanh(raw / AGGREGATE_SCALE)`.
 6. **Calibrate** (`app/calibration`): fits `return ~ score` on **all** sessions, walk-forward validated, and stores the
    training scale. Applied automatically when `DATA_DIR/calibration.json` exists.
 
@@ -63,17 +72,21 @@ The headline cap (`MAX_ARTICLES_PER_RUN`, default 1500) is applied fairly over d
    seed at `EVENT_SECONDARY_WEIGHT` (default 0: strictly once), so the same article cannot enter through two seeds or shock groups.
 3. **Source quality** (`data/source_quality.yaml`): social posts (0.3), self-published/newsletter (0.5) and raw-URL scrapers (0.5) multiply the
    LLM's confidence; low-weight sources fall under `MIN_CONFIDENCE` and score zero, and the more trustworthy headline represents an event.
-4. **What the item IS comes first** (prompt v5). Before scoring, the model labels every item with an `event_status`: `occurred` (a decision,
+4. **What the item IS comes first** (prompt v6). Before scoring, the model labels every item with an `event_status`: `occurred` (a decision,
    release or incident that has happened, with specifics), `market_move` (a completed, quantified move; valid only for the market-move seeds
    in `llm.market_move_seeds`: E05, R01-R04), `official_remarks` (one person's speech or interview), `scheduled_or_expected`,
    `opinion_or_forecast`, `wrap_or_preview` or `background` (a recap, or older than the window start; the prompt carries the window).
    Only `occurred` (or `market_move` on a market-move seed) scores. `official_remarks` score at most `llm.official_remarks_cap` (0.2) and never
    on a market-move seed. Everything else is zeroed and keeps its `event_status` as the status in the CSV. An item must also relate to the seed
    with `relation_confidence >= llm.min_relation_confidence` (0.7). An answer without a valid `event_status` is treated as unusable (unscored),
-   never scored. `unverified` and `expectation` provenance still never score. Changing the prompt bumped `PROMPT_VERSION` to v5, so old
+   never scored. `unverified` and `expectation` provenance still never score. v6 adds: one **symmetric intensity scale** for relief and
+   shocks (the backfill rated bad news ~30% more intense than good news), threats/ultimatums/contingency plans as `scheduled_or_expected`,
+   a price level or ongoing state with no change as `background`, one side's unconfirmed claim as `unverified`, and funds rotating INTO
+   India as bullish even when it comes from weakness abroad. Changing the prompt bumped `PROMPT_VERSION` to v6, so old
    cached answers are not reused (the cache key also includes the window).
    **Before any LLM call**, `commentary_filters.yaml` drops wraps, previews, live blogs, roundups and interviews by headline (`non_event`) and
-   video/newsletter/photo pages by URL (`url_categories`); every drop is logged in `commentary_dropped.jsonl`.
+   video/newsletter/photo pages by URL (`url_categories`); every drop is logged in `commentary_dropped.jsonl`. A headline matching a `keep`
+   pattern is never dropped: country-level allocation calls ("Goldman upgrades India to overweight", MSCI India weight) move foreign flows.
 5. **Heavyweight corporate events** have a seed (C07: listing, demerger, big stake sale, buyback) that needs a heavyweight named in the headline.
 
 ## Relevance and dedupe (benchmarked)
@@ -134,11 +147,11 @@ All hand-edited files live in one folder (`CONFIG_DIR`, default `data/`). Nothin
 
 | File | What you control |
 |---|---|
-| `event_seeds.csv` | the 61 seeds: aliases, priority, LLM guidance, shock group, exclude cues, context terms |
+| `event_seeds.csv` | the 62 seeds: aliases, priority, LLM guidance, shock group, exclude cues, context terms |
 | `feeds.yaml` | publishers and feeds: on/off, P1/P2, full-text vs headline-only, rights notes (`/v1/sources` is generated from it) |
 | `nifty_heavyweights.yaml` | company gate: which companies, approximate index weights, which seeds are gated |
 | `commentary_filters.yaml` | headline and URL patterns (broker calls, stock picks, wraps/previews/live blogs, non-event pages) dropped before the LLM and logged |
-| `tuning.yaml` | LLM batching and intensity caps, similarity gates, unseeded catch-all, keyword weights |
+| `tuning.yaml` | LLM batching and intensity caps, similarity gates, unseeded catch-all, keyword weights, aggregation (breadth, group weights, persistence), price-anchor rules |
 | `.env` | thresholds and switches (`MIN_CONFIDENCE`, `GROUP_DECAY`, window times, scorer ...) |
 
 Run `python -m app.validate_config` after editing: it reports errors (bad regex, unknown seed IDs, an exclude cue that is
@@ -178,6 +191,7 @@ All `/v1` routes need header `X-API-Key` (keys from env `API_KEYS`). `/health` i
 | GET | `/v1/signal?target_date=` | read a stored signal exactly as saved (latest if omitted) |
 | GET | `/v1/signal/{date}?include=scored\|relevant\|all` | final score + every seed with its score and deduplicated articles |
 | GET | `/v1/signal/{date}/csv?view=articles\|seeds` | CSV download |
+| GET | `/v1/signal/{date}/csv/filtered` | CSV of every headline left out of the articles CSV, with its stage (safety_cap, commentary_filter, relevance_gate, judge_cap, merged_duplicate, llm_hidden) and reason |
 | GET | `/v1/archive/stats` | archive size and calibration state |
 | GET | `/v1/events` | seed events with exclude-cues/shock-group (`?family=`) |
 | GET | `/v1/sources` | the trimmed publisher registry |

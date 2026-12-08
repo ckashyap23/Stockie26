@@ -32,7 +32,7 @@ def test_events_and_sources_listing(client):
         api_keys="secret", allow_unauthenticated=False, feeds_path=SERVICE_FEEDS
     )
     headers = {"X-API-Key": "secret"}
-    assert len(client.get("/v1/events", headers=headers).json()) == 61
+    assert len(client.get("/v1/events", headers=headers).json()) == 62
     assert len(client.get("/v1/sources", headers=headers).json()) == 18
 
 

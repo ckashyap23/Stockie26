@@ -23,7 +23,7 @@ def _judgement(article_id, seed, family, direction, conf=0.9, intensity=0.7, gro
 def test_seed_and_source_catalogues_load():
     seeds = load_seeds(SEEDS_CSV)
     sources = load_sources(SERVICE_ROOT / "data" / "feeds.yaml")
-    assert len(seeds) == 61 and len(sources) == 18 and all(s.feeds for s in sources)
+    assert len(seeds) == 62 and len(sources) == 18 and all(s.feeds for s in sources)
     assert all(seed.aliases for seed in seeds)
 
 

@@ -3,6 +3,7 @@
 view=articles (default): one row per seed and news event, with the final score repeated on every row (filter/pivot freely in Excel).
                          Seeds with no events have no row. Rows are sorted by what they added to the final score, then by signal size.
 view=seeds             : one row per seed, including seeds with no news.
+filtered_to_csv        : every headline in the window that is NOT in the articles view, with the stage that removed it (app/filtered.py).
 """
 from __future__ import annotations
 
@@ -59,4 +60,18 @@ def signal_to_csv(payload: dict, view: str = "articles", include: str = "relevan
     if view == "articles":
         article_rows.sort(key=lambda r: (-abs(r["contribution_to_final"] or 0), -abs(r["signal"] or 0), -(r["confidence"] or 0)))
         writer.writerows(article_rows)
+    return buffer.getvalue().encode("utf-8-sig")
+
+
+FILTERED_COLUMNS = ["target_date", "window_start", "window_end", "final_score", "stage", "reason", "headline", "source", "url",
+                    "published_at", "best_seed_id", "best_seed_event_type", "best_match_score", "judged_headline", "rationale", "run_id"]
+
+
+def filtered_to_csv(payload: dict) -> bytes:
+    final = _final(payload)
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=FILTERED_COLUMNS, extrasaction="ignore", lineterminator="\r\n")
+    writer.writeheader()
+    for row in payload.get("filtered") or []:
+        writer.writerow({**final, **row})
     return buffer.getvalue().encode("utf-8-sig")

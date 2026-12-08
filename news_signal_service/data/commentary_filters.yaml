@@ -5,6 +5,15 @@
 #
 # Patterns are case-insensitive regular expressions tested against the HEADLINE only. Keep them specific: a macro forecast
 # ("Goldman raises India GDP forecast") or a real report must not match.
+
+# A headline matching any `keep` pattern is NEVER dropped, whatever the categories below say. Country-level allocation calls move
+# foreign flows (Goldman's 18 Nov 2026 India upgrade to overweight was being dropped as a broker call); single-stock calls still go,
+# including "upgrades India's HDFC Bank to overweight" (India's + a company is a stock, not the country).
+keep:
+  - '\b(?:upgrades?|downgrades?|raises?|cuts?|turns?|moves?|lifts?|shifts?)\b.{0,40}\b(?:India(?![''’]s)|Indian (?:equities|stocks|shares|markets?))\b.{0,40}\b(?:overweight|underweight|equal[- ]weight|neutral|market[- ]weight)\b'
+  - '\b(?:overweight|underweight)\b.{0,15}\b(?:on )?(?:India(?![''’]s)|Indian (?:equities|stocks|shares|markets?))\b'
+  - '\b(?:MSCI|FTSE|JP ?Morgan|Bloomberg|FTSE Russell)\b.{0,60}\bIndia(?:n)?\b.{0,40}\b(?:weight(?:ing)?|inclusion|allocation)\b'
+
 categories:
   broker_call:
     - '\btarget price\b'

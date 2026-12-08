@@ -368,7 +368,7 @@ def test_not_a_fresh_event_headlines_are_removed_before_dedupe():
 
 def test_new_seeds_exist_with_guidance_and_shock_groups():
     by_id = {s.seed_id: s for s in SEEDS}
-    assert len(SEEDS) == 61
+    assert len(SEEDS) == 62
     for sid, group in (("E05", "OIL_GEO"), ("R01", "FX_FLOWS"), ("R02", "FX_FLOWS"), ("R03", "GLOBAL_RISK"), ("R04", "GLOBAL_RATES")):
         assert by_id[sid].shock_group == group and by_id[sid].llm_guidance and by_id[sid].aliases, sid
     assert "pakistani rupee" in by_id["R02"].exclude_cues  # other countries' rupees are not ours

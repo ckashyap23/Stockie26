@@ -16,13 +16,14 @@ from pathlib import Path
 import yaml
 
 from app.config import CONFIG_FILES, Settings
+from app.tuning import GROUP_MODES
 
 SEED_COLUMNS = [
     "Seed ID", "Event family", "Geography", "Event type", "Implementation priority", "Timing",
     "Seed aliases (expand semantically)", "Source IDs", "NIFTY transmission hypothesis", "Required guardrail",
     "LLM guidance", "Shock group", "Exclude cues", "Context terms",
 ]
-TUNING_KEYS = {"llm", "unseeded", "relevance", "similarity"}
+TUNING_KEYS = {"llm", "unseeded", "relevance", "similarity", "aggregation", "market_anchor"}
 
 
 def _split(value: str) -> list[str]:
@@ -44,7 +45,7 @@ def validate(settings: Settings) -> tuple[list[str], list[str]]:
     _check_feeds(settings.feeds_path, errors, warnings)
     _check_heavyweights(settings.heavyweights_path, seed_ids, errors, warnings)
     _check_commentary(settings.commentary_path, errors, warnings)
-    _check_tuning(settings.tuning_path, errors, warnings)
+    _check_tuning(settings.tuning_path, errors, warnings, seed_ids)
     _check_source_quality(settings.source_quality_path, errors, warnings)
     return errors, warnings
 
@@ -150,6 +151,11 @@ def _check_commentary(path: Path, errors: list[str], warnings: list[str]) -> Non
                     re.compile(str(pattern))
                 except re.error as exc:
                     errors.append(f"{path.name}: [{section}/{category}] bad regex {pattern!r}: {exc}")
+    for pattern in raw.get("keep") or []:
+        try:
+            re.compile(str(pattern))
+        except re.error as exc:
+            errors.append(f"{path.name}: [keep] bad regex {pattern!r}: {exc}")
 
 
 def _check_source_quality(path: Path, errors: list[str], warnings: list[str]) -> None:
@@ -164,7 +170,7 @@ def _check_source_quality(path: Path, errors: list[str], warnings: list[str]) ->
             errors.append(f"{path.name}: weight for {rule['pattern']!r} must be within 0..1")
 
 
-def _check_tuning(path: Path, errors: list[str], warnings: list[str]) -> None:
+def _check_tuning(path: Path, errors: list[str], warnings: list[str], seed_ids: set[str] | None = None) -> None:
     raw = _yaml(path, errors)
     for key in set(raw) - TUNING_KEYS:
         warnings.append(f"{path.name}: unknown key {key!r} (ignored)")
@@ -191,6 +197,34 @@ def _check_tuning(path: Path, errors: list[str], warnings: list[str]) -> None:
     for prio, cap in (llm.get("intensity_cap") or {}).items():
         if not 0 <= float(cap) <= 1:
             errors.append(f"{path.name}: llm.intensity_cap.{prio} must be within 0..1")
+    agg = raw.get("aggregation") or {}
+    if "group_mode" in agg and str(agg["group_mode"]).strip().lower() not in GROUP_MODES:
+        errors.append(f"{path.name}: aggregation.group_mode must be one of {', '.join(GROUP_MODES)}")
+    for group, weight in (agg.get("group_weights") or {}).items():
+        if not 0 <= float(weight) <= 3:
+            errors.append(f"{path.name}: aggregation.group_weights.{group} must be within 0..3")
+    if "persistence" in agg and not 0 <= float(agg["persistence"]) <= 1:
+        errors.append(f"{path.name}: aggregation.persistence must be within 0..1")
+    if "persistence_days" in agg and int(agg["persistence_days"]) < 0:
+        errors.append(f"{path.name}: aggregation.persistence_days must be >= 0")
+    anchor = raw.get("market_anchor") or {}
+    if "contradiction_factor" in anchor and not 0 <= float(anchor["contradiction_factor"]) <= 1:
+        errors.append(f"{path.name}: market_anchor.contradiction_factor must be within 0..1")
+    for group, rule in (anchor.get("rules") or {}).items():
+        if not isinstance(rule, dict) or not rule.get("symbol") or str(rule.get("bearish_when", "")).lower() not in ("up", "down"):
+            errors.append(f"{path.name}: market_anchor.rules.{group} needs symbol and bearish_when (up|down)")
+        elif float(rule.get("min_move_pct", 0)) <= 0:
+            errors.append(f"{path.name}: market_anchor.rules.{group}.min_move_pct must be > 0")
+        elif not 0 <= float(rule.get("nifty_beta") or 0) <= 2:
+            errors.append(f"{path.name}: market_anchor.rules.{group}.nifty_beta must be within 0..2 (NIFTY % per 1% move)")
+        elif rule.get("nifty_beta") and not rule.get("seed"):
+            errors.append(f"{path.name}: market_anchor.rules.{group} has nifty_beta but no seed (the market-move seed it scores)")
+        elif rule.get("seed") and seed_ids and str(rule["seed"]).strip().upper() not in seed_ids:
+            errors.append(f"{path.name}: market_anchor.rules.{group}.seed {rule['seed']!r} is not in the seed file")
+    if "price_min_nifty_pct" in anchor and float(anchor["price_min_nifty_pct"]) < 0:
+        errors.append(f"{path.name}: market_anchor.price_min_nifty_pct must be >= 0")
+    if "price_confidence" in anchor and not 0 < float(anchor["price_confidence"]) <= 1:
+        errors.append(f"{path.name}: market_anchor.price_confidence must be within (0, 1]")
 
 
 def main(argv: list[str] | None = None) -> int:

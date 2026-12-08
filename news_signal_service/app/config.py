@@ -113,7 +113,11 @@ class Settings(BaseSettings):
     # One event judged under several seeds counts its strongest signal in full and each further seed at this share (0 = strictly once:
     # the same story can no longer reach the final score through two seeds).
     event_secondary_weight: float = 0.0
-    group_decay: float = 0.5  # within one shock group, the k-th strongest channel counts decay**k
+    group_decay: float = 0.5  # within one shock group, the k-th strongest channel counts decay**k (tuning.yaml aggregation.group_mode=decay)
+    # Price anchor: check each shock group against its instrument's move over the window (rules in tuning.yaml market_anchor).
+    # Calls Yahoo Finance (no key); off = headline-only scoring.
+    market_anchor_enabled: bool = True
+    market_anchor_timeout_seconds: float = 15.0
 
     @model_validator(mode="after")
     def _default_config_paths(self) -> "Settings":

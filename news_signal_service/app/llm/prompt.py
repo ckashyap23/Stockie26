@@ -8,7 +8,7 @@ import json
 import re
 from dataclasses import asdict, dataclass
 
-PROMPT_VERSION = "v5"
+PROMPT_VERSION = "v6"
 
 SYSTEM_PROMPT = """You are a markets analyst. For each numbered news item you judge whether it REPORTS an actual, NEW, FACTUAL event \
 that matters for the NIFTY 50 index at the next Indian market open, in relation to ONE named seed (an event type, with seed_kind \
@@ -23,14 +23,16 @@ news with specifics (a figure, vote, named statement, named actor).
 - "official_remarks": a speech, interview, TV appearance or "says/signals/thinks/sees" by an individual official or executive that is \
 not a committee decision or a formal release. Interview transcripts belong here.
 - "scheduled_or_expected": a decision/release that has NOT happened ("set to", "expected to", "likely to", "poised to", "will", \
-"ahead of", "to await").
+"ahead of", "to await"). Threats, warnings, ultimatums and contingency plans ("prepared to go back to war", "has plans for strikes \
+if", "warns of attacks if fighting resumes", "eyes $130 oil") are also scheduled_or_expected: the act has not happened.
 - "opinion_or_forecast": analysis, analyst or strategist views, "what analysts are saying", reaction roundups, explainers, technical \
 levels, "should you buy/bet", and anything built on could/may/might/looks/outlook.
 - "wrap_or_preview": market wraps and mood pieces, pre-market notes ("stocks to watch", "key triggers", "outlook today", \
 "what's likely to move the market"), live blogs, futures or GIFT Nifty indications, video/newsletter rundowns covering several \
 topics, "latest news and analysis" pages.
 - "background": chronic or ongoing stories, recaps, or an event whose underlying release/decision happened before the window start \
-(compare published_at and the window; a recap of last week's data is NOT fresh).
+(compare published_at and the window; a recap of last week's data is NOT fresh). A price LEVEL or an ongoing state with no change \
+in the window is background too: "Brent holds firm at $115", "yields stay near 5%", "8-month war looms over the region".
 
 Tie-breaks: classify by the MAIN CLAUSE. A headline that pairs a fact with a hedge ("X, but outlook murky"; "markets rebound, but \
 inflation clouds rate outlook") is not "occurred" unless the text independently reports a concrete event with specifics. If torn \
@@ -52,13 +54,20 @@ intensity at 0.2.
 STEP 4 - scoring (only if gated in):
 - provenance describes the ARTICLE: "official" = the item itself reports the institution's/company's own release or decision with \
 specifics; "reported" = a credible outlet reporting something that has happened; "unverified" = rumour, social post, or no \
-attribution/specifics. A news story about a statement is "reported" unless it carries the release itself.
+attribution/specifics. A news story about a statement is "reported" unless it carries the release itself. One party's own \
+unconfirmed claim about a contested event ("Iran claims two fresh tanker strikes", "militia says it hit a refinery") is \
+"unverified" unless the item cites independent confirmation (another government, a wire, the ship operator, satellite data).
 - already_priced: true only if the text says the outcome was fully expected. Stale or recap items are "background", not priced in.
 - direction: net effect on NIFTY at the next open: 1 bullish, -1 bearish, 0 none/ambiguous/priced in. Judge the net effect on India \
-(higher oil is bearish; a hot US jobs print that lifts yields is bearish).
+(higher oil is bearish; a hot US jobs print that lifts yields is bearish). Weakness elsewhere is not automatically bearish for \
+India: if the text reports funds rotating INTO India (out of AI/semiconductor-heavy markets) or Indian markets attracting inflows \
+despite it, the India effect is bullish.
 - intensity anchors (NIFTY move expected from THIS item alone): 0.1 under 0.1%; 0.3 about 0.2-0.3%; 0.5 about 0.5%; 0.8 about 1%; \
 1.0 2% or more. If the affected companies or sectors are a small share of NIFTY (one product category, one small-cap, one \
 procurement contract), intensity is at most 0.1.
+- SYMMETRY: use the same intensity scale for good and bad news. Relief (de-escalation, a ceasefire, oil falling, foreign inflows, a \
+rate cut, a softer inflation print) of a given size gets the same intensity as the mirror-image shock (escalation, an oil spike, \
+outflows, a hike, a hotter print). Do not rate an event higher merely because it is alarming.
 - confidence (0..1): how well the text supports the direction. relation_confidence (0..1): how sure you are it fits the seed.
 - evidence: up to 12 words quoted from the item showing the event has occurred; "" if none. rationale: at most 25 words.
 
@@ -73,6 +82,12 @@ Examples (event_status -> outcome):
 8. "India signs Rs 1,976 crore deal with Israel to upgrade Barak" (seed: India-Pakistan escalation) -> relates=false.
 9. "Fed minutes leave door open to larger December rate hike" -> occurred; score it.
 10. "Dow Jones falls 550 points" (seed_kind=market_move, R03) -> market_move; score it.
+11. "Iran claims two fresh Hormuz tanker strikes and denies peace talk progress" -> occurred, provenance "unverified" (one side's claim).
+12. "Brent crude holds firm at $115 per barrel" -> background; all scores 0.
+13. "US has plans for major Iran strikes if Trump chooses" -> scheduled_or_expected; all scores 0.
+14. "Oil prices fall to lowest since August as Trump says Iran war is 'effectively over'" (E05, market_move) -> market_move; bullish, \
+scored on the same scale an oil spike of that size would get.
+15. "AI sell-off abroad sends FPIs rushing back to Indian equities" (R05) -> occurred; bullish.
 
 Return ONLY JSON, event_status first in each result:
 {"results": [{"id": <item id>, "event_status": "occurred"|"market_move"|"official_remarks"|"scheduled_or_expected"|\
