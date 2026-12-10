@@ -27,7 +27,12 @@ variants:
   ReversalCall:
     direction: CALL
     strategy_type: SIGNAL
-    definition: "CALL when abs(support_distance_10d) <= 0.75, rsi5 < 30, oi_regime=short_buildup, vix_close >= 12, and gap_open_atr <= -0.25. Trade policy: target +0.6%, ATR-scaled stop, time exit 15:15."
+    definition: "CALL when abs(support_distance_10d) <= 0.75, rsi5 < 30, oi_regime=short_buildup, vix_close >= 12, and gap_open_atr <= -0.25. Trade policy: target/stop from TARGET_PCT_EFFECTIVE / SL_PCT_EFFECTIVE in .env, time exit 15:15."
+
+  UptrendSelloffCall:
+    direction: CALL
+    strategy_type: SIGNAL
+    definition: "CALL when close_1515 > ma50, ma20_slope > 0, the day closed at least 0.45% below open_915, close_1515 is in the bottom 20% of [low_day, high_day], and breadth_advance_decline_ratio < 0.5. Backtest 2024-2026 (5-min, target +0.6%, stop 0.6%): 34 fires, label precision 47%, +0.22% NIFTY per trade. Added 2026-12-11 for paper trading. Trade policy: target/stop from TARGET_PCT_EFFECTIVE / SL_PCT_EFFECTIVE in .env, time exit 15:15."
 
   DowntrendBounceCall:
     direction: CALL
@@ -37,7 +42,7 @@ variants:
   TrendPullbackCall:
     direction: CALL
     strategy_type: SIGNAL
-    definition: "CALL when close_1515 > ma50, ma20_slope > 0, [rsi5 < 40 OR (40 <= rsi5 <= 50 AND oi_regime = long_unwinding)], ret_3d <= -0.005, vix_close >= 13, oi_regime != long_buildup, and gap_open_atr <= 0.25. Trade policy: target +0.6%, stop 0.4%, time exit 15:15."
+    definition: "CALL when close_1515 > ma50, ma20_slope > 0, [rsi5 < 40 OR (40 <= rsi5 <= 50 AND oi_regime = long_unwinding)], ret_3d <= -0.005, vix_close >= 13, oi_regime != long_buildup, and gap_open_atr <= 0.25. Trade policy: target/stop from TARGET_PCT_EFFECTIVE / SL_PCT_EFFECTIVE in .env, time exit 15:15."
 
   DowntrendContinuationPut:
     direction: PUT
@@ -52,7 +57,7 @@ variants:
   ReversalPut:
     direction: PUT
     strategy_type: SIGNAL
-    definition: "PUT when range_position_20d >= 0.8, rsi5 > 70, pcr_oi <= 1.15, close_1515 is in the bottom half of [low_day, high_day], and close_1515 <= close_1415 - 0.15*atr14. Trade policy: target +0.4%, stop 0.4%, time exit 15:15."
+    definition: "PUT when range_position_20d >= 0.8, rsi5 > 70, pcr_oi <= 1.15, close_1515 is in the bottom half of [low_day, high_day], and close_1515 <= close_1415 - 0.15*atr14. Trade policy: target/stop from TARGET_PCT_EFFECTIVE / SL_PCT_EFFECTIVE in .env, time exit 15:15."
 
   MacroDirection:
     direction: TWO_SIDED
@@ -62,4 +67,4 @@ variants:
   StreakContinuationCall:
     direction: CALL
     strategy_type: SIGNAL
-    definition: "EOD D: 3+ consecutive close>open sessions AND ret_3d>=1%; breadth ratio and 3-session mean>=1.5; close range position>=0.7; efficiency_5d>=0.6. No breakout branch. Next-open gap must be [-0.5,1.5] ATR; signal-day vix_chg_pct<=10%. Missing required data is ungraded. Research overlay suppresses UptrendExhaustionPut on confirmed CALLs only. Next-open entry; target +0.6%, stop -0.4%, time exit 15:10 IST; size 0.5x."
+    definition: "EOD D: 3+ consecutive close>open sessions AND ret_3d>=1%; breadth ratio and 3-session mean>=1.5; close range position>=0.7; efficiency_5d>=0.6. No breakout branch. Next-open gap must be [-0.5,1.5] ATR; signal-day vix_chg_pct<=10%. Missing required data is ungraded. Research overlay suppresses UptrendExhaustionPut on confirmed CALLs only. Next-open entry; target/stop from TARGET_PCT_EFFECTIVE / SL_PCT_EFFECTIVE in .env; time exit 15:10 IST; size 0.5x."

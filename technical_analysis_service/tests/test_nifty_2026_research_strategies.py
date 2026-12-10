@@ -268,3 +268,36 @@ def test_reversal_put_blocks_when_any_new_gate_fails() -> None:
     row["close_1515"] = 102.8
     out_late_selloff_blocked = nifty_2026_call_put_research(pd.DataFrame([row]))
     assert out_late_selloff_blocked["strategy_ReversalPut_signal"].iloc[0] == FLAT
+
+
+def _selloff_row(**overrides) -> dict:
+    row = _base_row()
+    # Uptrend, a 0.6% red day closing at 10% of the day's range, weak breadth.
+    row.update({"ma50": 99.0, "ma20_slope": 0.01, "open_915": 101.0, "high_day": 101.2,
+                "low_day": 100.2, "close_1515": 100.3, "breadth_advance_decline_ratio": 0.4})
+    row.update(overrides)
+    return row
+
+
+def test_uptrend_selloff_call_fires_on_a_broad_hard_selloff_in_an_uptrend() -> None:
+    out = nifty_2026_call_put_research(pd.DataFrame([_selloff_row()]))
+    assert out["strategy_UptrendSelloffCall_signal"].iloc[0] == CALL
+
+
+def test_uptrend_selloff_call_needs_every_condition() -> None:
+    misses = [
+        {"ma50": 101.0},                                   # close below the 50-day average
+        {"ma20_slope": -0.001},                            # 20-day average falling
+        {"close_1515": 100.6, "low_day": 100.5},           # red day shallower than -0.45%
+        {"low_day": 99.5},                                 # close not in the bottom 20% of the range
+        {"breadth_advance_decline_ratio": 0.5},            # breadth not weak enough
+        {"breadth_advance_decline_ratio": float("nan")},   # missing breadth never fires
+    ]
+    df = pd.DataFrame([_selloff_row(**m) for m in misses])
+    assert (nifty_2026_call_put_research(df)["strategy_UptrendSelloffCall_signal"] == FLAT).all()
+
+
+def test_uptrend_selloff_call_is_a_production_signal() -> None:
+    from technical_analysis_service.analysis.strategy_registry import get_strategy_registry
+    meta = get_strategy_registry().get_meta("UptrendSelloffCall")
+    assert meta.direction == CALL and meta.strategy_type == "SIGNAL" and meta.can_hard_trade

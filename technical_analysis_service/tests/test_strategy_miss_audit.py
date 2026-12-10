@@ -32,13 +32,14 @@ def test_actual_predicate_trace_preserves_every_production_rule():
         'high_day':[102.,107.,95.], 'low_day':[99.,102.,88.], 'close_1415':[101.,106.,91.],
     })
     signals,conditions=traced_production_rules(base)
-    assert len(conditions)==6
+    assert len(conditions)==7
     for name,terms in conditions.items():
         reconstructed=pd.Series(True,index=base.index)
         for _,passed,_ in terms:
             reconstructed &= passed.fillna(False)
         pd.testing.assert_series_equal(reconstructed,signals[name].isin(['CALL','PUT']),check_names=False)
     assert any('trend_pullback_rsi_ok' in term[0] for term in conditions['strategy_TrendPullbackCall_signal'])
+    assert any('close_in_bottom_fifth' in term[0] for term in conditions['strategy_UptrendSelloffCall_signal'])
 
 
 def test_price_context_separates_gap_and_intraday_movement():

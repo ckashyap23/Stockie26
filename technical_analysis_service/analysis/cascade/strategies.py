@@ -335,6 +335,7 @@ def nifty_2026_call_put_research(df: pd.DataFrame) -> dict[str, pd.Series]:
     oi_regime = _string_col(df, "oi_regime", default="")
     gap_atr = _numeric_col(df, "gap_open_atr")
     gap_pct = _numeric_col(df, "nifty_gap_pct")
+    breadth = _numeric_col(df, "breadth_advance_decline_ratio")
 
     selloff_atr = (close - open_915) / atr14.replace(0, np.nan)
     stretched_up = (z20 > 1.5) | (rsi5 > 75)
@@ -343,6 +344,7 @@ def nifty_2026_call_put_research(df: pd.DataFrame) -> dict[str, pd.Series]:
     close_bottom_half = ((close - low_day) / day_range) <= 0.5
     ref_1415 = close_1415.combine_first(price_1415)
     late_selloff_continuation = close <= (ref_1415 - (0.15 * atr14))
+    close_in_bottom_fifth = ((close - low_day) / day_range) <= 0.2
 
     out: dict[str, pd.Series] = {
         # CALL strategy 1: TrendPullbackCall.
@@ -354,6 +356,17 @@ def nifty_2026_call_put_research(df: pd.DataFrame) -> dict[str, pd.Series]:
             & (vix_close >= 13)
             & (oi_regime != "long_buildup")
             & (gap_atr <= 0.25),
+            CALL,
+        ),
+
+        # CALL strategy: UptrendSelloffCall. A broad, hard one-day sell-off inside an uptrend,
+        # closing near the day's low; buy the next open for the rebound.
+        "strategy_UptrendSelloffCall_signal": _sig(
+            (close > ma50)
+            & (ma20_slope > 0)
+            & ((close / open_915 - 1) <= -0.0045)
+            & close_in_bottom_fifth
+            & (breadth < 0.5),
             CALL,
         ),
 

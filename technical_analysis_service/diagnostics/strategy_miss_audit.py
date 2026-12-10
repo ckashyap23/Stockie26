@@ -65,7 +65,7 @@ def traced_production_rules(base: pd.DataFrame):
                         ast.Dict(keys=[ast.Constant(name) for name in refs],
                                  values=[ast.Name(id=name, ctx=ast.Load()) for name in refs])], ctx=ast.Load()))
                 captured[key.value] = ast.List(elts=parts, ctx=ast.Load())
-    assert len(captured) == 6, 'Production rule structure changed: update the audit tracer'
+    assert len(captured) == 7, 'Production rule structure changed: update the audit tracer'
     assert isinstance(definition.body[-1], ast.Return)
     definition.body[-1].value = ast.Tuple(elts=[definition.body[-1].value,
         ast.Dict(keys=[ast.Constant(key) for key in captured], values=list(captured.values()))], ctx=ast.Load())

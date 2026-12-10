@@ -37,6 +37,7 @@ Use `python -m technical_analysis_service run <task> -- <arguments>` for the tas
 | 03:15 | us-index | `market.global --mode us-eur` | - |
 | 07:30 | kite-token | `module scripts.daily_NIFTY.daily_get_kite_access_token` | - |
 | 08:30 | option-instruments | `options.instruments --type INDEX --underlying NIFTY --underlying BANKNIFTY` | kite-token |
+| 08:45 | nse-bhavcopy | `module scripts.daily_NIFTY.daily_nse_bhavcopy` | - |
 | 09:00 | macro-refresh | `market.macro` | - |
 | 09:05 | asia-partial | `market.global --mode asia-partial` | - |
 | 09:11 | gift-preopen | `market.gift --mode pre-open` | kite-token |
@@ -47,7 +48,7 @@ Use `python -m technical_analysis_service run <task> -- <arguments>` for the tas
 | 09:27 | paper-entry | `paper.entry --underlying NIFTY --model-version cascade_v1 --max-stale-seconds 300` | prediction |
 | 09:32 | morning-email | `module scripts.daily_NIFTY.daily_morning_email --underlying NIFTY --model-version cascade_v1` | - |
 | 09:30-15:25 every 5 min, 15:29 | paper-monitor | `paper.monitor --underlying NIFTY --model-version cascade_v1 --max-stale-seconds 300 --skip-pending-entry` | - |
-| 15:15 | gift-close | `market.gift --mode close` | kite-token |
+| 15:20 | gift-close | `market.gift --mode close` | kite-token |
 | 15:32 | paper-report | `paper.report --underlying NIFTY --model-version cascade_v1` | - |
 | 15:45 | asia-final | `market.global --mode asia-final` | - |
 | 15:47 | market-refresh | `market.refresh --underlying NIFTY` | kite-token |
@@ -74,9 +75,13 @@ The current monitor defaults to a same-day forced exit at 15:15 IST (`--force-ex
 
 The monitor also retries pending entries by default. Use `--skip-pending-entry` only when disabling that retry is intentional. Reports read durable trade results, realized exits and the most recent monitored executable bid; they do not manufacture an official exchange closing mark for open positions.
 
-StreakContinuationCall is a production SIGNAL with its own paper policy: half premium allocation rounded down to whole lots, underlying-move target 0.6% and stop 0.4% converted to option levels through delta adjustment, fixed target exit (no cascade ratchet), and forced exit at 15:10 IST even if general EOD exits are disabled. Include the 15:10 monitor invocation; the actual fill is the first executable quote observed at/after cutoff. Entry follows the existing 09:24 signal / 09:27 paper chain, not a retroactive opening fill. Missing opening-gap inputs cause abstention. Existing production guards remain active.
+StreakContinuationCall is a production SIGNAL with its own paper policy: half premium allocation rounded down to whole lots, underlying-move target and stop from `TARGET_PCT_EFFECTIVE` / `SL_PCT_EFFECTIVE` in `.env` (the same values as every strategy; no per-strategy override) converted to option levels through delta adjustment, fixed target exit (no cascade ratchet), and forced exit at 15:10 IST even if general EOD exits are disabled. Include the 15:10 monitor invocation; the actual fill is the first executable quote observed at/after cutoff. Entry follows the existing 09:24 signal / 09:27 paper chain, not a retroactive opening fill. Missing opening-gap inputs cause abstention. Existing production guards remain active.
 
 On 11 November 2026 the user removed the production-wide CALL GAP_UP veto. The PUT GAP_DOWN veto, event gate and individual strategies' own gap limits remain active. No additional half-size-on-gap rule was enabled; each strategy retains its normal allocation.
+
+UptrendSelloffCall (added 11 December 2026) is a production SIGNAL CALL: an uptrend (close above the 50-day average, 20-day average rising) with a broad, hard one-day sell-off (close at least 0.45% below the open, in the bottom 20% of the day's range, advance/decline breadth below 0.5). It uses the normal paper policy and the `.env` target and stop.
+
+PCR and futures OI come from the NSE F&O bhavcopy, which NSE publishes in the evening, after the 15:47 market refresh. The `nse-bhavcopy` job (08:45) and the market refresh both re-fetch a trailing 7-day window, so session D's values are in place before the D+1 prediction and a missed day is repaired on the next run.
 
 ## Token callback port
 
