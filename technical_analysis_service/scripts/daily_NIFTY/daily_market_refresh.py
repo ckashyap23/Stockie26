@@ -42,6 +42,9 @@ from technical_analysis_service.scripts.Common.schedule_guard import skip_if_wee
 
 IST = pytz.timezone("Asia/Kolkata")
 MARKET_CLOSE_IST = dtime(15, 35)
+# NSE publishes session D's F&O bhavcopy in the evening, after this refresh runs, so the PCR and
+# futures-OI steps re-fetch a trailing window: a file missed on D is picked up on a later run.
+NSE_BHAVCOPY_LOOKBACK_DAYS = 7
 # 5-minute candle window: 9:15 through the 15:25 bar (the last full candle,
 # closing at 15:30) -- 75 bars a session, matching backfill_underlying.py.
 CANDLE_FIRST = dtime(9, 15)
@@ -76,6 +79,11 @@ def _resolve_date_range(
     if start_date > end_date:
         raise ValueError("start date must be <= end date")
     return start_date, end_date
+
+
+def _nse_window_start(start_date: date, end_date: date) -> date:
+    """Start of the bhavcopy window: at least NSE_BHAVCOPY_LOOKBACK_DAYS calendar days ending on end_date."""
+    return min(start_date, end_date - timedelta(days=NSE_BHAVCOPY_LOOKBACK_DAYS - 1))
 
 
 def run_daily_market_refresh(
@@ -234,7 +242,7 @@ def run_supabase_daily_market_refresh(
     if "NIFTY" in symbols:
         try:
             from technical_analysis_service.scripts.backfill_NIFTY.backfill_nifty_option_pcr import run_backfill_nifty_option_pcr
-            pcr_summary = run_backfill_nifty_option_pcr(start_date, end_date)
+            pcr_summary = run_backfill_nifty_option_pcr(_nse_window_start(start_date, end_date), end_date)
         except Exception as exc:  # noqa: BLE001 - resilience for the cron job
             print(f"[WARN] NIFTY option PCR backfill skipped: {exc}")
             pcr_summary = {"error": str(exc)}
@@ -246,7 +254,7 @@ def run_supabase_daily_market_refresh(
     if "NIFTY" in symbols:
         try:
             from technical_analysis_service.scripts.backfill_NIFTY.backfill_nifty_oi_regime import run_backfill_nifty_oi_regime
-            oi_regime_summary = run_backfill_nifty_oi_regime(start_date, end_date)
+            oi_regime_summary = run_backfill_nifty_oi_regime(_nse_window_start(start_date, end_date), end_date)
         except Exception as exc:  # noqa: BLE001 - resilience for the cron job
             print(f"[WARN] NIFTY oi_regime backfill skipped: {exc}")
             oi_regime_summary = {"error": str(exc)}

@@ -17,6 +17,7 @@ JOBS={
  'us-index':('US Index','market.global',['--mode','us-eur'],'03:15','08:30',[]),
  'kite-token':('Kite Token','@scripts.daily_NIFTY.daily_get_kite_access_token',[],'07:30','08:25',[]),
  'option-instruments':('Option Instruments','options.instruments',['--type','INDEX','--underlying','NIFTY','--underlying','BANKNIFTY'],'08:30','09:10',['kite-token']),
+ 'nse-bhavcopy':('NSE Bhavcopy PCR/OI','@scripts.daily_NIFTY.daily_nse_bhavcopy',[],'08:45','09:20',[]),
  'macro-refresh':('Macro Refresh','market.macro',[],'09:00','09:18',[]),
  'asia-partial':('Asia Partial','market.global',['--mode','asia-partial'],'09:05','09:14',[]),
  'gift-preopen':('GIFT Preopen','market.gift',['--mode','pre-open'],'09:11','09:14',['kite-token']),
