@@ -5,7 +5,7 @@ Three scheduled modes (run at the times shown):
   --mode pre-open (9:11 AM IST): saves gift_0910 = close of the 9:05-9:10 AM candle
                                  (last completed price before the 09:12 decision)
   --mode open   (9:20 AM IST) : saves close_920  = close of the 9:15-9:20 AM candle
-  --mode close  (3:15 PM IST) : saves gift_1515  = close of the 3:10-3:15 PM candle
+  --mode close  (3:20 PM IST) : saves gift_1515  = close of the 3:10-3:15 PM candle
 
 gift_1515 is used the *next morning* as the D-1 reference in:
     gift_gap_pct(D) = gift_920(D) / gift_1515(D-1) - 1
@@ -30,6 +30,7 @@ from technical_analysis_service.runtime import SERVICE_ROOT, load_environment
 
 import argparse
 import sys
+import time
 from datetime import date, datetime, time as dtime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -51,6 +52,8 @@ PRE_OPEN_READY_TIME = dtime(9, 10)  # earliest time the 9:05 candle is complete
 OPEN_CANDLE_TIME  = dtime(9, 15)   # candle that closes at 9:20 AM → gift_920
 CLOSE_CANDLE_TIME = dtime(15, 10)  # candle that closes at 3:15 PM → gift_1515
 CHUNK_DAYS = 60
+RETRY_ATTEMPTS = 5        # live modes: candle may not be published the minute it completes
+RETRY_WAIT_SECONDS = 30
 
 
 def _candle_at(candles: list[dict], target_time: dtime, trade_date: date) -> dict | None:
@@ -74,6 +77,38 @@ def _fetch_candles(kc: KiteClient, from_dt: datetime, to_dt: datetime) -> list[d
         return []
 
 
+def _day_window(first_day: date, last_day: date) -> tuple[datetime, datetime]:
+    """Request window covering whole days: first_day 00:00 to the midnight after last_day.
+
+    Kite returns nothing (or only the 00:00-02:40 early session) for the most recent
+    NSEIX day when the request is a narrow same-day window or ends at 23:59 of that day.
+    Ending at the next midnight returns the full day, so every fetch uses whole days and
+    picks the needed candle by its timestamp.
+    """
+    return (datetime.combine(first_day, dtime(0, 0)),
+            datetime.combine(last_day + timedelta(days=1), dtime(0, 0)))
+
+
+def _fetch_candle(
+    kc: KiteClient,
+    trade_date: date,
+    target_time: dtime,
+    attempts: int = RETRY_ATTEMPTS,
+    wait_seconds: float = RETRY_WAIT_SECONDS,
+    sleep=time.sleep,
+) -> dict | None:
+    """Fetch the trade_date candle starting at target_time, retrying while it is not published yet."""
+    for attempt in range(1, attempts + 1):
+        candle = _candle_at(_fetch_candles(kc, *_day_window(trade_date, trade_date)), target_time, trade_date)
+        if candle:
+            return candle
+        if attempt < attempts:
+            print(f"  [WAIT] {target_time} candle for {trade_date} not available yet "
+                  f"(attempt {attempt}/{attempts}); retrying in {wait_seconds:.0f}s")
+            sleep(wait_seconds)
+    return None
+
+
 # ── live modes ────────────────────────────────────────────────────────────────
 
 def run_pre_open(db: SupabaseDatabaseClient, kc: KiteClient, trade_date: date) -> dict:
@@ -82,12 +117,7 @@ def run_pre_open(db: SupabaseDatabaseClient, kc: KiteClient, trade_date: date) -
     if now.date() == trade_date and now.time() < PRE_OPEN_READY_TIME:
         print(f"  [WARN] 9:05 candle is not complete before {PRE_OPEN_READY_TIME}; not saving gift_0910.")
         return {"mode": "pre-open", "trade_date": str(trade_date), "status": "too_early"}
-    candles = _fetch_candles(
-        kc,
-        datetime.combine(trade_date, dtime(9, 0)),
-        datetime.combine(trade_date, dtime(9, 11)),
-    )
-    candle = _candle_at(candles, PRE_OPEN_CANDLE_TIME, trade_date)
+    candle = _fetch_candle(kc, trade_date, PRE_OPEN_CANDLE_TIME)
     if not candle:
         print(f"  [WARN] GIFT NIFTY 9:05 candle not found for {trade_date}")
         return {"mode": "pre-open", "trade_date": str(trade_date), "status": "missing"}
@@ -100,12 +130,7 @@ def run_pre_open(db: SupabaseDatabaseClient, kc: KiteClient, trade_date: date) -
 def run_open(db: SupabaseDatabaseClient, kc: KiteClient, trade_date: date) -> dict:
     """Fetch 9:15 AM candle and save gift_920 (close_920) for trade_date."""
     now = datetime.now(IST).replace(tzinfo=None)
-    candles = _fetch_candles(
-        kc,
-        datetime.combine(trade_date, dtime(9, 10)),
-        datetime.combine(trade_date, dtime(9, 21)),
-    )
-    candle = _candle_at(candles, OPEN_CANDLE_TIME, trade_date)
+    candle = _fetch_candle(kc, trade_date, OPEN_CANDLE_TIME)
     if not candle:
         print(f"  [WARN] GIFT NIFTY 9:15 candle not found for {trade_date}")
         return {"mode": "open", "trade_date": str(trade_date), "status": "missing"}
@@ -123,12 +148,7 @@ def run_open(db: SupabaseDatabaseClient, kc: KiteClient, trade_date: date) -> di
 def run_close(db: SupabaseDatabaseClient, kc: KiteClient, trade_date: date) -> dict:
     """Fetch 3:10 PM candle and save gift_1515 for trade_date."""
     now = datetime.now(IST).replace(tzinfo=None)
-    candles = _fetch_candles(
-        kc,
-        datetime.combine(trade_date, dtime(15, 8)),
-        datetime.combine(trade_date, dtime(15, 16)),
-    )
-    candle = _candle_at(candles, CLOSE_CANDLE_TIME, trade_date)
+    candle = _fetch_candle(kc, trade_date, CLOSE_CANDLE_TIME)
     if not candle:
         print(f"  [WARN] GIFT NIFTY 3:10 PM candle not found for {trade_date}")
         return {"mode": "close", "trade_date": str(trade_date), "status": "missing"}
@@ -157,11 +177,7 @@ def run_backfill(
     while cur <= end_date:
         chunk_end = min(cur + timedelta(days=CHUNK_DAYS - 1), end_date)
         print(f"  Chunk: {cur} to {chunk_end}")
-        candles = _fetch_candles(
-            kc,
-            datetime.combine(cur, dtime(9, 0)),
-            datetime.combine(chunk_end, dtime(15, 16)),
-        )
+        candles = _fetch_candles(kc, *_day_window(cur, chunk_end))
         total_fetched += len(candles)
 
         # Index candles by (date, time)

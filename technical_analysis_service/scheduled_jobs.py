@@ -27,7 +27,7 @@ JOBS={
  'paper-entry':('Paper Entry','paper.entry',['--underlying','NIFTY','--model-version','cascade_v1','--max-stale-seconds','300'],'09:27','09:45',['prediction']),
  'morning-email':('Morning Email','@scripts.daily_NIFTY.daily_morning_email',['--underlying','NIFTY','--model-version','cascade_v1'],'09:32','11:00',[]),
  'paper-monitor':('Paper Monitor','paper.monitor',['--underlying','NIFTY','--model-version','cascade_v1','--max-stale-seconds','300','--skip-pending-entry'],'09:30','15:35',[]),
- 'gift-close':('GIFT Close','market.gift',['--mode','close'],'15:15','15:20',['kite-token']),
+ 'gift-close':('GIFT Close','market.gift',['--mode','close'],'15:20','15:25',['kite-token']),
  'paper-report':('Paper Report','paper.report',['--underlying','NIFTY','--model-version','cascade_v1'],'15:32','18:00',[]),
  'asia-final':('Asia Final','market.global',['--mode','asia-final'],'15:45','20:00',[]),
  'market-refresh':('Market Refresh','market.refresh',['--underlying','NIFTY'],'15:47','20:00',['kite-token']),
