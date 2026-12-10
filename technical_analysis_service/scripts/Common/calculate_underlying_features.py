@@ -32,7 +32,10 @@ from technical_analysis_service.common.config import get_settings
 from technical_analysis_service.data_manager.db.client_factory import get_database_client
 from technical_analysis_service.analysis.prediction.features import compute_underlying_features
 
-LOOKBACK_DAYS = 120  # days of OHLCV history needed to compute all features (ma90 + buffer)
+LOOKBACK_DAYS = 120  # trading rows of OHLCV history per feature window (ma90 + buffer)
+# Calendar days fetched before the start date so even the first target date has a
+# full LOOKBACK_DAYS-row window (~120 trading days span ~175 calendar days).
+FETCH_CALENDAR_DAYS = 240
 
 
 def _safe_read_sql(db, sql: str, params: list) -> pd.DataFrame:
@@ -43,7 +46,7 @@ def _safe_read_sql(db, sql: str, params: list) -> pd.DataFrame:
 
 
 def fetch_ohlcv(db, symbol: str, start_date: date, end_date: date) -> pd.DataFrame:
-    fetch_start = start_date - timedelta(days=LOOKBACK_DAYS)
+    fetch_start = start_date - timedelta(days=FETCH_CALENDAR_DAYS)
     is_postgres = getattr(db, "db_kind", "") == "postgres"
     snap_table = '"UnderlyingSnapshot"' if is_postgres else "dbo.UnderlyingSnapshot"
     candle_table = '"UnderlyingCandle5m"' if is_postgres else "dbo.UnderlyingCandle5m"
@@ -82,7 +85,7 @@ def fetch_ohlcv(db, symbol: str, start_date: date, end_date: date) -> pd.DataFra
 
 
 def fetch_breadth_features_by_date(db, start_date: date, end_date: date) -> dict[date, dict[str, float]]:
-    fetch_start = start_date - timedelta(days=LOOKBACK_DAYS)
+    fetch_start = start_date - timedelta(days=FETCH_CALENDAR_DAYS)
     is_postgres = getattr(db, "db_kind", "") == "postgres"
     table = '"UnderlyingSnapshot"' if is_postgres else "dbo.UnderlyingSnapshot"
     ph = "%s" if is_postgres else "?"

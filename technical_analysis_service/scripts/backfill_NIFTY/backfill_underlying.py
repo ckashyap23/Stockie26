@@ -476,7 +476,9 @@ def run_backfill_underlying_data(
     db.close()
 
     feature_summary: dict = {}
-    if include_daily and snapshot_summary.get("inserted", 0) + snapshot_summary.get("updated", 0) > 0:
+    # Supabase reports "upserted"; Azure SQL reports "inserted"/"updated".
+    written = sum(snapshot_summary.get(k, 0) for k in ("inserted", "updated", "upserted"))
+    if include_daily and written > 0:
         from technical_analysis_service.scripts.Common.calculate_underlying_features import run_calculate_underlying_features
         print("\nComputing underlying features for newly ingested snapshots...")
         feature_summary = run_calculate_underlying_features(

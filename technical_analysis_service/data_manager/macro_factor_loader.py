@@ -21,6 +21,7 @@ MARKET_TICKERS = {
     "CL=F": "wti_close",
     "^TNX": "us10y_level",
     "INR=X": "usdinr_close",
+    "^VIX": "us_vix_close",
 }
 NSE_HOME_URL = "https://www.nseindia.com"
 NSE_FII_DII_URL = "https://www.nseindia.com/api/fiidiiTradeReact"
@@ -52,6 +53,7 @@ ALTER TABLE "MacroFactorDaily"
     ADD COLUMN IF NOT EXISTS wti_close double precision,
     ADD COLUMN IF NOT EXISTS us10y_level double precision,
     ADD COLUMN IF NOT EXISTS usdinr_close double precision,
+    ADD COLUMN IF NOT EXISTS us_vix_close double precision,
     ADD COLUMN IF NOT EXISTS fii_net_cr double precision,
     ADD COLUMN IF NOT EXISTS dii_net_cr double precision,
     ADD COLUMN IF NOT EXISTS fii_idx_fut_long bigint,
@@ -315,6 +317,7 @@ def upsert_macro_factors(rows: pd.DataFrame) -> int:
                     record.get("wti_close"),
                     record.get("us10y_level"),
                     record.get("usdinr_close"),
+                    record.get("us_vix_close"),
                 ]
                 source = {
                     "market": (
@@ -336,6 +339,7 @@ def upsert_macro_factors(rows: pd.DataFrame) -> int:
                         _none_if_missing(record.get("wti_close")),
                         _none_if_missing(record.get("us10y_level")),
                         _none_if_missing(record.get("usdinr_close")),
+                        _none_if_missing(record.get("us_vix_close")),
                         _none_if_missing(record.get("fii_net_cr")),
                         _none_if_missing(record.get("dii_net_cr")),
                         _none_if_missing(record.get("fii_idx_fut_long")),
@@ -348,7 +352,7 @@ def upsert_macro_factors(rows: pd.DataFrame) -> int:
                 """
                 INSERT INTO "MacroFactorDaily"
                     (factor_date, crude_close, brent_close, wti_close,
-                     us10y_level, usdinr_close,
+                     us10y_level, usdinr_close, us_vix_close,
                      fii_net_cr, dii_net_cr, fii_idx_fut_long,
                      fii_idx_fut_short, source_json, updated_at)
                 VALUES %s
@@ -358,6 +362,7 @@ def upsert_macro_factors(rows: pd.DataFrame) -> int:
                     wti_close = COALESCE(EXCLUDED.wti_close, "MacroFactorDaily".wti_close),
                     us10y_level = COALESCE(EXCLUDED.us10y_level, "MacroFactorDaily".us10y_level),
                     usdinr_close = COALESCE(EXCLUDED.usdinr_close, "MacroFactorDaily".usdinr_close),
+                    us_vix_close = COALESCE(EXCLUDED.us_vix_close, "MacroFactorDaily".us_vix_close),
                     fii_net_cr = COALESCE(EXCLUDED.fii_net_cr, "MacroFactorDaily".fii_net_cr),
                     dii_net_cr = COALESCE(EXCLUDED.dii_net_cr, "MacroFactorDaily".dii_net_cr),
                     fii_idx_fut_long = COALESCE(
