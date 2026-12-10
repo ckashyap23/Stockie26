@@ -7,7 +7,8 @@ import pandas as pd
 from .constants import CALL, FLAT
 
 NAME = 'StreakContinuationCall'
-TRADE_POLICY = dict(entry='NEXT_OPEN', target_pct=0.006, stop_pct=0.004,
+# Target and stop come from TARGET_PCT_EFFECTIVE / SL_PCT_EFFECTIVE in .env, like every strategy.
+TRADE_POLICY = dict(entry='NEXT_OPEN',
                     time_exit_ist='15:10', size_multiplier=0.5)
 
 

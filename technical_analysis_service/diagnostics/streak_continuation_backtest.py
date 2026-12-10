@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from technical_analysis_service.common.config import get_sl_pct_for_strategy, get_target_pct_for_strategy
 from technical_analysis_service.analysis.cascade.streak_continuation import (
     NAME, TRADE_POLICY, streak_continuation_details, research_conflict_signals,
     add_streak_history_context)
@@ -28,7 +29,8 @@ def simulate_long_trade(candles: pd.DataFrame, trade_date, entry: float) -> dict
     day = pd.Timestamp(trade_date).normalize()
     exit_at = day + pd.Timedelta(hours=15,minutes=10)
     expected = day + pd.Timedelta(hours=9,minutes=15)
-    target, stop = entry*1.006, entry*.996
+    tgt_pct, sl_pct = get_target_pct_for_strategy(NAME), get_sl_pct_for_strategy(NAME)
+    target, stop = entry*(1+tgt_pct), entry*(1-sl_pct)
     if candles.empty: return dict(execution_status='MISSING_INTRADAY')
     bars = candles.copy()
     bars['candle_time'] = pd.to_datetime(bars.candle_time)
@@ -50,12 +52,12 @@ def simulate_long_trade(candles: pd.DataFrame, trade_date, entry: float) -> dict
         if expected.time()==time(9,15) and not np.isclose(opening,entry,rtol=0,atol=.1):
             return dict(execution_status='ENTRY_SOURCE_MISMATCH', candle_entry=opening, feature_entry=entry)
         if opening <= stop: return result('STOP_GAP',expected,opening/entry-1)
-        if opening >= target: return result('TARGET',expected,.006)
+        if opening >= target: return result('TARGET',expected,tgt_pct)
         if expected == exit_at: return result('TIME_EXIT',expected,opening/entry-1)
         if low <= stop and high >= target:
-            return result('AMBIGUOUS_BOTH_IN_BAR',expected,-.004,.006)
-        if low <= stop: return result('STOP',expected,-.004)
-        if high >= target: return result('TARGET',expected,.006)
+            return result('AMBIGUOUS_BOTH_IN_BAR',expected,-sl_pct,tgt_pct)
+        if low <= stop: return result('STOP',expected,-sl_pct)
+        if high >= target: return result('TARGET',expected,tgt_pct)
         expected += pd.Timedelta(minutes=5)
     raise AssertionError('unreachable')
 
@@ -129,7 +131,7 @@ def backfill(start: date, end: date, destination: Path):
         labels=daily.actual_trade_label.where(daily.rule_evaluation_eligible)
         if cohort=='calendar_verified': labels=labels.where(daily.calendar_alignment_valid)
         daily=pd.concat([daily,classify_outcomes(labels,daily.prediction,'CALL').add_prefix(cohort+'_')],axis=1)
-    daily['target_pct']=.006; daily['stop_pct']=.004
+    daily['target_pct']=get_target_pct_for_strategy(NAME); daily['stop_pct']=get_sl_pct_for_strategy(NAME)
     daily['time_exit_ist']='15:10'; daily['size_multiplier']=.5
     trades=[]
     fires=daily[daily.prediction.eq('CALL')]
@@ -142,7 +144,7 @@ def backfill(start: date, end: date, destination: Path):
         result=simulate_long_trade(groups.get(str(row.next_trade_date),pd.DataFrame()),row.next_trade_date,entry)
         trades.append(dict(signal_date=row.signal_date,trade_date=row.next_trade_date,entry_price=entry,
             actual_trade_label=row.actual_trade_label,calendar_alignment_valid=row.calendar_alignment_valid,
-            target_pct=.006,stop_pct=.004,time_exit_ist='15:10',size_multiplier=.5,**result))
+            target_pct=get_target_pct_for_strategy(NAME),stop_pct=get_sl_pct_for_strategy(NAME),time_exit_ist='15:10',size_multiplier=.5,**result))
     coverage=calendar[calendar.calendar_date.between(str(start),str(end))].copy()
     coverage=coverage.set_index('calendar_date').reindex(pd.date_range(start,end).strftime('%Y-%m-%d')).rename_axis('calendar_date').reset_index()
     coverage['calendar_record_available']=coverage.is_trading_day.notna()

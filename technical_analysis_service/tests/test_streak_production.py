@@ -35,10 +35,10 @@ def test_production_conflict_and_primary_strategy_flow():
     assert detail.primary_strategy==NAME and detail.direction=='CALL'
 
 
-def test_policy_is_fixed_and_half_size_uses_whole_lots():
+def test_policy_uses_env_target_and_stop_and_half_size_uses_whole_lots():
     with patch.dict('os.environ',{'TARGET_PCT_EFFECTIVE':'3%','SL_PCT_EFFECTIVE':'5%'}):
-        assert get_target_pct_for_strategy(NAME)==.006
-        assert get_sl_pct_for_strategy(NAME)==.004
+        assert get_target_pct_for_strategy(NAME)==.03
+        assert get_sl_pct_for_strategy(NAME)==.05
         assert get_target_pct_for_strategy('UptrendExhaustionPut')==.03
     assert size_long_option_position(100,65,100_000,1,size_multiplier=.5)==(7,455)
     with pytest.raises(ValueError,match='cannot fund one lot'):
@@ -90,7 +90,7 @@ def test_paper_entry_after_strategy_cutoff_creates_no_fill():
     db.open_paper_trade.assert_not_called()
 
 
-def test_paper_signal_preparation_persists_strategy_specific_target_and_stop():
+def test_paper_signal_preparation_persists_env_target_and_stop():
     from technical_analysis_service.data_manager.db.supabase_client import SupabaseDatabaseClient
     db=Mock()
     candidate=dict(trade_date=date(2026,11,9),next_trade_date=date(2026,11,11),symbol='NIFTY',
@@ -108,7 +108,7 @@ def test_paper_signal_preparation_persists_strategy_specific_target_and_stop():
         SupabaseDatabaseClient.prepare_paper_execution_signals(db,date(2026,11,11))
     params=insert.execute.call_args.args[1]
     assert params[7]==NAME
-    assert params[14]==.006 and params[15]==.004
+    assert params[14]==.03 and params[15]==.05
     assert 'COALESCE(p.effective_prediction, p.final_prediction) = o.prediction_direction' in select.execute.call_args.args[0]
 
 

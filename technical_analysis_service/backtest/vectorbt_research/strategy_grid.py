@@ -64,28 +64,11 @@ RESEARCH_PREDICTION_COLUMNS = [
     "asia_ret",
 ]
 
-RESEARCH_TARGET_PCT_BY_STRATEGY: dict[str, float] = {
-    "StreakContinuationCall": 0.006,
-    "TrendPullbackCall": 0.006,
-    "DowntrendBounceCall": 0.006,
-    "ReversalCall": 0.006,
-    "DowntrendContinuationPut": 0.006,
-    "UptrendExhaustionPut": 0.006,
-    "ReversalPut": 0.004,
-}
-
-RESEARCH_FIXED_STOP_PCT_BY_STRATEGY: dict[str, float] = {
-    "StreakContinuationCall": 0.004,
-    "TrendPullbackCall": 0.004,
-    "UptrendExhaustionPut": 0.004,
-    "ReversalPut": 0.004,
-}
-
-RESEARCH_ATR_SCALED_STOP_STRATEGIES: set[str] = {
-    "ReversalCall",
-    "DowntrendBounceCall",
-    "DowntrendContinuationPut",
-}
+def research_target_and_stop(strategy_name: str) -> tuple[float, float]:
+    """Option-plan target and stop: every strategy uses TARGET_PCT_EFFECTIVE / SL_PCT_EFFECTIVE from .env,
+    exactly as production paper trading does (common.config.get_*_pct_for_strategy)."""
+    from technical_analysis_service.common.config import get_sl_pct_for_strategy, get_target_pct_for_strategy
+    return float(get_target_pct_for_strategy(strategy_name)), float(get_sl_pct_for_strategy(strategy_name))
 
 
 def cascade_variant(
@@ -745,12 +728,7 @@ def run_strategy_grid(
         predictions = research_prediction_rows(variant, eligible, eligible_signal)
         if not predictions.empty:
             all_predictions.append(predictions)
-        target_value = float(RESEARCH_TARGET_PCT_BY_STRATEGY.get(variant.name, 0.006))
-        stop_value: float | str | None
-        if variant.name in RESEARCH_ATR_SCALED_STOP_STRATEGIES:
-            stop_value = "ATR_0.4%-0.8%"
-        else:
-            stop_value = float(RESEARCH_FIXED_STOP_PCT_BY_STRATEGY.get(variant.name, 0.004))
+        target_value, stop_value = research_target_and_stop(variant.name)
         meta = get_strategy_registry().get_meta(variant.name)
         sides = (CALL, PUT) if meta.direction == "TWO_SIDED" else (meta.direction,)
         for side in sides:
@@ -844,17 +822,7 @@ def build_atm_option_trade_plans(
     strategy_name: str,
 ) -> pd.DataFrame:
     rows: list[dict] = []
-    is_atr_scaled = strategy_name in RESEARCH_ATR_SCALED_STOP_STRATEGIES
-    default_target = float(RESEARCH_TARGET_PCT_BY_STRATEGY.get(strategy_name, 0.006))
-    default_stop = RESEARCH_FIXED_STOP_PCT_BY_STRATEGY.get(strategy_name, 0.004)
-
-    def _atr_scaled_stop(row: pd.Series) -> float:
-        close_px = _float_or_none(row.get("close_1515"))
-        atr14 = _float_or_none(row.get("atr14"))
-        if close_px in (None, 0) or atr14 is None:
-            return 0.006
-        raw = 0.5 * (float(atr14) / float(close_px))
-        return max(0.004, min(0.008, raw))
+    default_target, default_stop = research_target_and_stop(strategy_name)
 
     for idx, row in df.iterrows():
         side = str(signal.iloc[idx])
@@ -865,7 +833,7 @@ def build_atm_option_trade_plans(
             continue
         option_type = "CE" if side == CALL else "PE"
         target_pct = default_target
-        stop_loss_pct = _atr_scaled_stop(row) if is_atr_scaled else float(default_stop)
+        stop_loss_pct = default_stop
         target_label = f"t{target_pct:g}".replace(".", "p")
         stop_label = f"sl{stop_loss_pct:g}".replace(".", "p")
         rows.append({

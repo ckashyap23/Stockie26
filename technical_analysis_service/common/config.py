@@ -182,9 +182,7 @@ def get_probe_target_pct() -> float:
 
 
 def get_target_pct_for_strategy(primary_strategy: str | None) -> float:
-    """Return the strategy-specific target, otherwise the shared option target."""
-    if primary_strategy == "StreakContinuationCall":
-        return 0.006
+    """Return the option target for a strategy: every strategy uses TARGET_PCT_EFFECTIVE from .env."""
     return get_target_pct()
 
 
@@ -208,9 +206,7 @@ def get_sl_pct_for_strategy(
     atr14: float | None = None,
     close_price: float | None = None,
 ) -> float:
-    """Return the strategy-specific stop, otherwise the shared option stop."""
-    if primary_strategy == "StreakContinuationCall":
-        return 0.004
+    """Return the option stop for a strategy: every strategy uses SL_PCT_EFFECTIVE from .env."""
     return get_sl_pct()
 
 
