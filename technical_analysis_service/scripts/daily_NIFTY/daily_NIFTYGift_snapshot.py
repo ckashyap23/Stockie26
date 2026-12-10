@@ -54,6 +54,8 @@ CLOSE_CANDLE_TIME = dtime(15, 10)  # candle that closes at 3:15 PM → gift_1515
 CHUNK_DAYS = 60
 RETRY_ATTEMPTS = 5        # live modes: candle may not be published the minute it completes
 RETRY_WAIT_SECONDS = 30
+# The pre-open run repairs any session in this many past calendar days whose gift_1515 is missing.
+CLOSE_REPAIR_LOOKBACK_DAYS = 7
 
 
 def _candle_at(candles: list[dict], target_time: dtime, trade_date: date) -> dict | None:
@@ -145,17 +147,55 @@ def run_open(db: SupabaseDatabaseClient, kc: KiteClient, trade_date: date) -> di
             "status": "ok", "gift_920": float(candle["close"])}
 
 
-def run_close(db: SupabaseDatabaseClient, kc: KiteClient, trade_date: date) -> dict:
-    """Fetch 3:10 PM candle and save gift_1515 for trade_date."""
-    now = datetime.now(IST).replace(tzinfo=None)
-    candle = _fetch_candle(kc, trade_date, CLOSE_CANDLE_TIME)
+def run_close(
+    db: SupabaseDatabaseClient,
+    kc: KiteClient,
+    trade_date: date,
+    attempts: int = RETRY_ATTEMPTS,
+    retry_seconds: float = RETRY_WAIT_SECONDS,
+    sleep=time.sleep,
+) -> dict:
+    """Fetch the 3:10 PM candle and save gift_1515 for trade_date, retrying while it is not published."""
+    candle = _fetch_candle(kc, trade_date, CLOSE_CANDLE_TIME, attempts, retry_seconds, sleep)
     if not candle:
-        print(f"  [WARN] GIFT NIFTY 3:10 PM candle not found for {trade_date}")
+        print(f"  [WARN] GIFT NIFTY 3:10 PM candle not found for {trade_date} after {attempts} attempts")
         return {"mode": "close", "trade_date": str(trade_date), "status": "missing"}
+    now = datetime.now(IST).replace(tzinfo=None)
     db.upsert_gift_nifty_1515([(trade_date, float(candle["close"]), now)])
     print(f"  gift_1515 saved for {trade_date}: close={candle['close']}")
     return {"mode": "close", "trade_date": str(trade_date),
             "status": "ok", "gift_1515": float(candle["close"])}
+
+
+def _sessions_missing_gift_1515(db: SupabaseDatabaseClient, start: date, end: date) -> list[date]:
+    """NSE sessions in [start, end] with no stored gift_1515."""
+    with db.conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT c.calendar_date FROM "TradingCalendar" c
+            LEFT JOIN "GiftNiftySnapshot" g ON g.trade_date = c.calendar_date
+            WHERE c.exchange = 'NSE' AND c.is_trading_day AND c.calendar_date BETWEEN %s AND %s
+              AND g.gift_1515 IS NULL
+            ORDER BY c.calendar_date
+            """,
+            (start, end),
+        )
+        return [row[0] for row in cur.fetchall()]
+
+
+def repair_missing_gift_1515(db: SupabaseDatabaseClient, kc: KiteClient, today: date,
+                             lookback_days: int = CLOSE_REPAIR_LOOKBACK_DAYS) -> dict:
+    """Fill gift_1515 for recent past sessions where the close job missed it (history is complete by then)."""
+    missing = _sessions_missing_gift_1515(db, today - timedelta(days=lookback_days), today - timedelta(days=1))
+    repaired: list[str] = []
+    for day in missing:
+        candle = _fetch_candle(kc, day, CLOSE_CANDLE_TIME, attempts=1)
+        if candle:
+            db.upsert_gift_nifty_1515([(day, float(candle["close"]), datetime.now(IST).replace(tzinfo=None))])
+            repaired.append(str(day))
+    if missing:
+        print(f"  gift_1515 repair: missing {[str(d) for d in missing]}, repaired {repaired}")
+    return {"missing": [str(d) for d in missing], "repaired": repaired}
 
 
 # ── backfill mode ─────────────────────────────────────────────────────────────
@@ -261,6 +301,10 @@ def main() -> None:
 
         if args.mode == "pre-open":
             result = run_pre_open(db, kc, date.today())
+            try:
+                result["gift_1515_repair"] = repair_missing_gift_1515(db, kc, date.today())
+            except Exception as exc:  # noqa: BLE001 - the repair must never block the pre-open capture
+                print(f"  [WARN] gift_1515 repair failed: {exc}")
         elif args.mode == "open":
             result = run_open(db, kc, date.today())
         elif args.mode == "close":
@@ -273,6 +317,8 @@ def main() -> None:
         db.close()
 
     print(result)
+    if args.mode == "close" and result.get("status") != "ok":
+        sys.exit(2)  # mark the scheduled job FAILED instead of a silent success
 
 
 if __name__ == "__main__":
