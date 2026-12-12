@@ -62,7 +62,8 @@ class Scheduler:
 
     def _spawn(self, job: str) -> int:
         command = [sys.executable, "-u", "-m", "technical_analysis_service.scheduled_jobs", "--workspace", str(self.workspace), "--job", job]
-        done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1500)
+        # The runner may wait up to 20 min for prerequisites and then gives the workflow up to 20 min.
+        done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=2700)
         lines = (done.stdout or "").strip().splitlines()
         log.info("job %s exit %s: %s", job, done.returncode, lines[-1][:400] if lines else "")  # the runner prints its (redacted) final state
         return done.returncode

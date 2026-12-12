@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import time as time_module
 import sys
 from zoneinfo import ZoneInfo
 
@@ -35,6 +36,12 @@ JOBS={
  'option-ohlc':('Option OHLC Audit','options.ohlc',['--underlying','NIFTY'],'16:00','20:00',['kite-token']),
  'signal-summary':('Signal Summary','@scripts.daily_NIFTY.daily_signal_summary',['--underlying','NIFTY','--model-version','cascade_v1'],'16:10','20:00',[]),
 }
+# Soft waits: the job waits while these are still in progress (until the IST time given), then runs whatever their outcome.
+# The morning email should show the day's selection and paper trade, but must still go out when they failed.
+SOFT_WAITS={'morning-email':(['prediction','paper-entry'],'09:50')}
+IN_PROGRESS={'STARTING','RUNNING','WAITING'}
+POLL_SECONDS=10
+MAX_WAIT_MINUTES=20  # a status left RUNNING by a crashed container must not hold a job for hours
 
 
 def window_status(now: datetime, earliest: str, latest: str) -> str | None:
@@ -51,6 +58,46 @@ def dependency_failures(jobs, status_dir: Path, today: str) -> list[str]:
         except (OSError,ValueError): state={}
         if state.get('date')!=today or state.get('status')!='SUCCESS': failures.append(job)
     return failures
+
+
+def dependency_states(jobs, status_dir: Path, today: str) -> dict[str, str | None]:
+    """Today's status of each job (None when it has not started today)."""
+    states={}
+    for job in jobs:
+        try: state=json.loads((status_dir/(job+'.json')).read_text(encoding='utf-8'))
+        except (OSError,ValueError): state={}
+        states[job]=state.get('status') if state.get('date')==today else None
+    return states
+
+
+def wait_for_dependencies(jobs, status_dir: Path, today: str, deadline: datetime, clock=None, sleep=time_module.sleep,
+                          poll=POLL_SECONDS, on_wait=None) -> list[str]:
+    """Hard prerequisites: wait while any is still in progress today, until it succeeds or `deadline` (the job's own
+    latest start). Returns the prerequisites without a same-day success; empty means the job may run."""
+    clock=clock or (lambda: datetime.now(IST))
+    waited=False
+    while True:
+        states=dependency_states(jobs,status_dir,today)
+        failed=[job for job,status in states.items() if status!='SUCCESS']
+        pending=[job for job in failed if states[job] in IN_PROGRESS]
+        if not failed or len(pending)<len(failed) or clock()>=deadline: return failed
+        if not waited and on_wait: on_wait(pending)
+        waited=True
+        sleep(poll)
+
+
+def wait_while_in_progress(jobs, status_dir: Path, today: str, deadline: datetime, clock=None, sleep=time_module.sleep,
+                           poll=POLL_SECONDS, on_wait=None) -> list[str]:
+    """Soft wait: return as soon as none of `jobs` is in progress today, or at `deadline`. Returns those still in progress."""
+    clock=clock or (lambda: datetime.now(IST))
+    waited=False
+    while True:
+        states=dependency_states(jobs,status_dir,today)
+        pending=[job for job,status in states.items() if status in IN_PROGRESS]
+        if not pending or clock()>=deadline: return pending
+        if not waited and on_wait: on_wait(pending)
+        waited=True
+        sleep(poll)
 
 
 def redact(text: str, secrets: list[str]) -> str:
@@ -103,14 +150,27 @@ def run(job: str, workspace: Path, probe=False) -> int:
     _,workflow,args,earliest,latest,dependencies=JOBS[job]
     timing=window_status(now,earliest,latest)
     if timing: return finish(timing,0 if timing=='SKIPPED_LATE' else 4,'Allowed IST window '+earliest+'–'+latest)
+    (states/(job+'.json')).write_text(json.dumps(state,indent=2)+'\n',encoding='utf-8')  # STARTING: visible to waiting dependents
     try:
         if job=='kite-token':
             if os.getenv('KITE_AUTO_LOGIN','1').lower() in {'0','false','no'} or os.getenv('KITE_2FA_MODE','totp').lower()=='manual':
                 return finish('FAILED',1,'Unattended token refresh requires automatic login and non-interactive 2FA')
             os.environ['KITE_LOGIN_HEADLESS']='1'
         if job!='us-index' and not trading_day(now.date()): return finish('SKIPPED_HOLIDAY',0,'NSE calendar is closed')
-        failed=dependency_failures(dependencies,states,today)
+        def announce(pending):
+            state.update(status='WAITING',message='Waiting for: '+', '.join(pending))
+            (states/(job+'.json')).write_text(json.dumps(state,indent=2)+'\n',encoding='utf-8')
+            with log.open('a',encoding='utf-8') as handle: handle.write(json.dumps(state)+'\n')
+        cap=now+timedelta(minutes=MAX_WAIT_MINUTES)
+        deadline=min(datetime.combine(now.date(),time.fromisoformat(latest),tzinfo=IST),cap)
+        failed=wait_for_dependencies(dependencies,states,today,deadline,on_wait=announce)
         if failed: return finish('BLOCKED_DEPENDENCY',3,'No same-day success: '+', '.join(failed))
+        if job in SOFT_WAITS:
+            soft_jobs,soft_until=SOFT_WAITS[job]
+            still=wait_while_in_progress(soft_jobs,states,today,min(datetime.combine(now.date(),time.fromisoformat(soft_until),tzinfo=IST),cap),on_wait=announce)
+            if still:
+                with log.open('a',encoding='utf-8') as handle: handle.write('Soft wait ended at '+soft_until+' with still in progress: '+', '.join(still)+'\n')
+        state['message']=''
         from technical_analysis_service.tasks import task_module
         module='technical_analysis_service.'+workflow[1:] if workflow.startswith('@') else task_module(workflow)
         state['status']='RUNNING'
