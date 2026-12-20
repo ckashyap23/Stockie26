@@ -1,6 +1,7 @@
 -- Paper trades of the intraday analysis service. One row per strategy, symbol and trading day, written
 -- whether or not the day trades, so every day's decision and inputs can be reviewed.
--- Owned by intraday_analysis_service; no other service reads or writes it.
+-- Owned by intraday_analysis_service, the only writer. The technical_analysis_service dashboard
+-- reads it (Intraday Strategies and Intraday Paper Trades tabs).
 
 CREATE TABLE IF NOT EXISTS "IntradayPaperTrade" (
     id                bigserial PRIMARY KEY,

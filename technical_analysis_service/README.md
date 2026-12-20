@@ -14,7 +14,8 @@ Independent Stockie backend for the production strategies, production prediction
 | `common/` | Settings and shared models |
 | `scripts/` | Daily workflows, feature calculations, calendar maintenance and backfills |
 | `diagnostics/` | Miss analysis, diagnostic exports and data-quality checks |
-| `dashboard.py` | Production and Trades views |
+| `dashboard.py` | Production, Intraday Strategies, Daily Paper Trades and Intraday Paper Trades views |
+| `intraday_view.py` | Read-only queries and tables over intraday_analysis_service's `IntradayPaperTrade` rows |
 | `app.py`, `jobs.py`, `tasks.py` | HTTP API and allowlisted background tasks |
 
 `analysis/strategy_registry.yaml` is the strategy source of truth. It lists only the 8 production strategies, all of type `SIGNAL`. The research strategy grid and its `RESEARCH` entries were removed in December 2026. `effective_prediction` remains the trading decision used downstream.
@@ -37,7 +38,7 @@ Copy-Item technical_analysis_service/.env.example technical_analysis_service/.en
 technical_analysis_service/.venv/Scripts/python -m technical_analysis_service serve
 ```
 
-The service listens at `http://127.0.0.1:5001`. Existing pages are `/production` and `/trades` (`/` opens `/production`); `/health` is the process health check. Starting the server does not run market refresh, predictions or paper trades. An external scheduler or an API request starts each workflow.
+The service listens at `http://127.0.0.1:5001`. Existing pages are `/production`, `/intraday`, `/trades` (daily paper trades) and `/trades/intraday` (`/` opens `/production`); `/health` is the process health check. Starting the server does not run market refresh, predictions or paper trades. An external scheduler or an API request starts each workflow.
 
 For an extracted folder, run `pip install ".[dev]"` inside that folder, then `technical-analysis-service serve`. Installation includes all local code and YAML/SQL resources. Optional extras:
 

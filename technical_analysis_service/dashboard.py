@@ -335,6 +335,9 @@ def load_strategy_definition_map() -> dict[str, str]:
                 definition = "\n".join(parts)
             if definition:
                 definitions[name] = _tooltip_for(name, definition)
+    from technical_analysis_service.intraday_view import INTRADAY_STRATEGY_DEFINITIONS
+
+    definitions.update(INTRADAY_STRATEGY_DEFINITIONS)
     return definitions
 
 
@@ -877,13 +880,122 @@ def trades():
         active="trades",
         message=message,
         error=error,
-        title="Executed Paper Trades",
-        subtitle="Prepare paper signals, review live/paper fills, and replay executed trades through VectorBT.",
+        title="Daily Paper Trades",
+        subtitle="Paper trades of the daily prediction: prepare signals, review fills, and replay executed trades through VectorBT.",
         controls=trades_controls(),
         tables=[closed, open_trades, vectorbt_trades],
         summary="",
         summary_title="",
         trade_date=trade_date.isoformat(),
+    )
+
+
+INTRADAY_DISPLAY_START = date(2026, 12, 1)
+
+
+def _intraday_request_filters() -> tuple[date, date, str, str]:
+    start = parse_date(request.args.get("start")) or INTRADAY_DISPLAY_START
+    end = parse_date(request.args.get("end")) or date.today()
+    strategy = (request.args.get("strategy") or "").strip()
+    status = (request.args.get("status") or "").strip().upper()
+    return start, end, strategy, status
+
+
+def intraday_controls(start: date, end: date, strategy: str, status: str, strategies: list[str],
+                      action: str = "/intraday", with_status: bool = True) -> str:
+    from technical_analysis_service.intraday_view import STATUS_FILTERS
+
+    strategy_opts = '<option value="">All strategies</option>' + "".join(
+        f'<option value="{html.escape(name)}"{" selected" if name == strategy else ""}>{html.escape(name)}</option>'
+        for name in strategies
+    )
+    status_html = ""
+    if with_status:
+        status_opts = "".join(
+            f'<option value="{value}"{" selected" if value == status else ""}>{label}</option>'
+            for value, label in STATUS_FILTERS.items()
+        )
+        status_html = f'<label>Status<select name="status">{status_opts}</select></label>'
+    return f"""
+<form method="get" action="{action}" class="control-grid">
+  <label>Start date <input name="start" type="date" value="{start.isoformat()}"></label>
+  <label>End date <input name="end" type="date" value="{end.isoformat()}"></label>
+  <label>Strategy <select name="strategy">{strategy_opts}</select></label>
+  {status_html}
+  <button type="submit">Filter</button>
+</form>
+"""
+
+
+def _intraday_strategy_names(df: pd.DataFrame) -> list[str]:
+    from technical_analysis_service.intraday_view import INTRADAY_STRATEGY_DEFINITIONS
+
+    names = set(INTRADAY_STRATEGY_DEFINITIONS)
+    if not df.empty:
+        names |= set(df["strategy"].dropna().astype(str))
+    return sorted(names)
+
+
+def _sortable_table(title: str, df: pd.DataFrame, empty_message: str) -> PageTable:
+    html_str = "" if df.empty else df.to_html(
+        index=False, classes="data-table sortable-table", border=0, escape=True, na_rep="",
+    )
+    return PageTable(title=title, path=None, html=html_str, rows=len(df), empty_message=empty_message)
+
+
+@app.get("/intraday")
+def intraday():
+    from technical_analysis_service import intraday_view as view
+
+    start, end, strategy, status = _intraday_request_filters()
+    rows, error = view.load_intraday_rows(start, end, symbol=NIFTY_SYMBOL)
+    by_strategy = view.filter_rows(rows, strategy=strategy)
+    shown = view.filter_rows(by_strategy, status=status)
+    roster = _sortable_table(
+        "Strategy Roster", view.build_roster(by_strategy),
+        "No intraday strategy has recorded a day in this date range yet.",
+    )
+    daily = _sortable_table(
+        "Daily Trades", view.build_daily_table(shown),
+        "No intraday rows match these filters.",
+    )
+    return render_dashboard(
+        active="intraday",
+        error=error,
+        title="Intraday Strategies",
+        subtitle="Intraday paper-trading strategies: each day's decision, including skipped days, and results per strategy.",
+        controls=intraday_controls(start, end, strategy, status, _intraday_strategy_names(rows)),
+        tables=[roster, daily],
+        summary=view.build_summary(by_strategy),
+        summary_title="Summary",
+    )
+
+
+@app.get("/trades/intraday")
+def intraday_trades():
+    from technical_analysis_service import intraday_view as view
+
+    start, end, strategy, _ = _intraday_request_filters()
+    rows, error = view.load_intraday_rows(start, end, symbol=NIFTY_SYMBOL)
+    rows = view.filter_rows(rows, strategy=strategy)
+    closed = _sortable_table(
+        "Closed Intraday Trades", view.build_trades_table(rows, "CLOSED"),
+        "No closed intraday paper trades in this date range.",
+    )
+    open_trades = _sortable_table(
+        "Open Intraday Trades", view.build_trades_table(rows, "OPEN"),
+        "No intraday paper trade is open right now.",
+    )
+    return render_dashboard(
+        active="intraday_trades",
+        error=error,
+        title="Intraday Paper Trades",
+        subtitle="Option paper trades placed by the intraday strategies (entered and closed on the same day).",
+        controls=intraday_controls(start, end, strategy, "", _intraday_strategy_names(rows),
+                                   action="/trades/intraday", with_status=False),
+        tables=[closed, open_trades],
+        summary="",
+        summary_title="",
     )
 
 
@@ -2256,13 +2368,15 @@ PAGE_TEMPLATE = r"""
     <div class="topbar">
       <div>
         <h1>Stockie26 Dashboard</h1>
-        <p class="subtitle">Production prediction review and paper trade P&amp;L.</p>
+        <p class="subtitle">Production predictions, intraday strategies and paper trade P&amp;L.</p>
       </div>
       <div class="subtitle">Today: {{ today }}</div>
     </div>
     <nav>
       <a class="{{ 'active' if active == 'production' else '' }}" href="/production">Production Backtest</a>
-      <a class="{{ 'active' if active == 'trades' else '' }}" href="/trades">Trades</a>
+      <a class="{{ 'active' if active == 'intraday' else '' }}" href="/intraday">Intraday Strategies</a>
+      <a class="{{ 'active' if active == 'trades' else '' }}" href="/trades">Daily Paper Trades</a>
+      <a class="{{ 'active' if active == 'intraday_trades' else '' }}" href="/trades/intraday">Intraday Paper Trades</a>
     </nav>
   </header>
   <main>

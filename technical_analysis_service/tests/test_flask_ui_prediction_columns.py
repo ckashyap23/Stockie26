@@ -232,7 +232,7 @@ def test_trades_page_omits_redundant_daily_paper_table(monkeypatch):
     assert response.status_code == 200
     page = response.get_data(as_text=True)
     assert "Paper Trades For 2026-07-07" not in page
-    assert "Executed Paper Trades" in page
+    assert "Daily Paper Trades" in page
     assert "Closed Paper Trades" in page
     assert "Open Paper Trades" in page
     assert "VectorBT Trade Replay" in page
