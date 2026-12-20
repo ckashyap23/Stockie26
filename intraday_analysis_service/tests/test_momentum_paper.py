@@ -1,0 +1,153 @@
+from __future__ import annotations
+
+from datetime import date, datetime, time
+
+import pandas as pd
+import pytest
+
+from intraday_analysis_service.live import momentum_paper as mp
+from intraday_analysis_service.live.market import IST, Quote
+
+DAY = date(2026, 12, 21)   # a Monday; weekly expiry is the next day in these fixtures
+
+
+def candles(prices=None):
+    prices = prices or [26000, 25990, 25970, 25960, 25950, 25930]
+    times = [time(9, 15 + 5 * i) if 15 + 5 * i < 60 else time(10, 15 + 5 * i - 60) for i in range(6)]
+    return pd.DataFrame(dict(time=times, open=[26010] + prices[:-1], high=[p + 15 for p in prices],
+                             low=[p - 15 for p in prices], close=prices))
+
+
+def instruments(expiry=date(2026, 12, 22)):
+    return [dict(tradingsymbol=f"NIFTY26D22{k}{t}", strike=float(k), expiry=expiry, instrument_type=t, lot_size=65)
+            for k in (25900, 25950, 26000) for t in ("CE", "PE")]
+
+
+class FakeStore:
+    def __init__(self, prediction="NO_POSITION", prev_close=26100.0, insts=None, row=None):
+        self._prediction, self._prev, self._insts = prediction, prev_close, insts if insts is not None else instruments()
+        self.row = row
+
+    def get(self, strategy, day):
+        return dict(self.row) if self.row else None
+
+    def save(self, strategy, day, **fields):
+        self.row = {**(self.row or {}), **fields}
+
+    def prediction(self, day):
+        return self._prediction
+
+    def prev_close(self, day):
+        return self._prev
+
+    def option_instruments(self, day):
+        return self._insts
+
+    def bigday_flagged(self, day):
+        return True
+
+
+class FakeMarket:
+    def __init__(self, morning=None, spot=25930.0, bid=100.0, ask=101.0):
+        self.morning = morning if morning is not None else candles()
+        self.spot_price, self.bid, self.ask = spot, bid, ask
+        self.quoted = []
+
+    def candles_5m(self, day, until):
+        return self.morning
+
+    def spot(self):
+        return Quote("NSE:NIFTY 50", self.spot_price, None, None, datetime.now(IST))
+
+    def quote(self, symbol):
+        self.quoted.append(symbol)
+        return Quote(symbol, (self.bid + self.ask) / 2, self.bid, self.ask, datetime.now(IST))
+
+
+def at(h, m, s=0):
+    return datetime.combine(DAY, time(h, m, s), tzinfo=IST)
+
+
+# --- decision -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("prediction,expiry,move,status,side", [
+    (None, False, -0.5, "SKIPPED_NO_PREDICTION", None),
+    ("PUT", False, -0.5, "SKIPPED_PREDICTION", None),
+    ("NO_POSITION", True, -0.5, "SKIPPED_EXPIRY", None),
+    ("NO_POSITION", False, 0.2, "SKIPPED_SMALL_MOVE", None),
+    ("NO_POSITION", False, -0.25, "PLANNED", "PUT"),
+    ("NO_POSITION", False, 0.3, "PLANNED", "CALL"),
+])
+def test_decide(prediction, expiry, move, status, side):
+    assert mp.decide(prediction, expiry, move)[:2] == (status, side)
+
+
+def test_morning_move_uses_the_previous_close_and_the_0940_close():
+    r = mp.morning_read(candles(), 26100.0)
+    assert r.move_pct == pytest.approx(100 * (25930 / 26100 - 1))
+    assert r.range_pct == pytest.approx(100 * ((26000 + 15) - (25930 - 15)) / 26010)
+    assert mp.morning_read(candles().iloc[:5], 26100.0) is None
+
+
+def test_expiry_day_and_option_choice():
+    insts = instruments(DAY) + instruments(date(2026, 12, 29))
+    assert mp.is_expiry_day(insts, DAY)
+    assert not mp.is_expiry_day(instruments(), DAY)
+    o = mp.pick_option(insts, DAY, 25950.0, "PUT")
+    assert o["expiry"] == date(2026, 12, 29) and o["instrument_type"] == "PE"
+    assert mp.atm_strike(25930) == 25950.0 and mp.atm_strike(25920) == 25900.0
+
+
+# --- steps ----------------------------------------------------------------------------------------
+
+def test_full_day_plan_enter_exit():
+    store, market = FakeStore(), FakeMarket()
+    r = mp.plan(store, market, DAY, at(9, 46))
+    assert r["status"] == "PLANNED" and store.row["direction"] == "PUT"
+    assert store.row["is_expiry_day"] is False and store.row["bigday_flagged"] is True
+
+    r = mp.enter(store, market, DAY, at(14, 45, 5))
+    assert r["status"] == "OPEN"
+    assert store.row["option_symbol"] == "NIFTY26D2225950PE" and store.row["entry_price"] == 101.0
+    assert store.row["quantity"] == 65
+
+    market.spot_price, market.bid, market.ask = 25900.0, 110.0, 111.0
+    r = mp.exit_trade(store, market, DAY, at(15, 15, 2))
+    assert r["status"] == "CLOSED" and store.row["exit_price"] == 110.0
+    assert store.row["pnl"] == pytest.approx((110 - 101) * 65)
+    assert store.row["spot_return_pct"] == pytest.approx(100 * -(25900 / 25930 - 1))
+
+
+def test_every_day_is_recorded_even_when_skipped():
+    store = FakeStore(prediction="CALL")
+    assert mp.plan(store, FakeMarket(), DAY, at(9, 46))["status"] == "SKIPPED_PREDICTION"
+    assert store.row["morning_move_pct"] is not None and store.row["direction"] is None
+
+
+def test_expiry_day_is_skipped():
+    store = FakeStore(insts=instruments(DAY))
+    assert mp.plan(store, FakeMarket(), DAY, at(9, 46))["status"] == "SKIPPED_EXPIRY"
+
+
+def test_plan_waits_for_the_0940_candle_and_is_idempotent():
+    store = FakeStore()
+    assert mp.plan(store, FakeMarket(), DAY, at(9, 45, 10))["status"] == "WAIT" and store.row is None
+    mp.plan(store, FakeMarket(), DAY, at(9, 46))
+    assert mp.plan(store, FakeMarket(morning=candles([26200] * 6)), DAY, at(9, 50))["note"] == "already planned"
+    assert store.row["direction"] == "PUT"
+
+
+def test_entry_after_the_window_fails_and_exit_waits_for_1515():
+    store = FakeStore(row=dict(status="PLANNED", direction="PUT"))
+    assert mp.enter(store, FakeMarket(), DAY, at(14, 56))["status"] == "FAILED"
+    store = FakeStore(row=dict(status="OPEN", direction="PUT", option_symbol="X", entry_price=100.0,
+                               entry_spot=26000.0, quantity=65))
+    market = FakeMarket()
+    assert mp.exit_trade(store, market, DAY, at(15, 14))["status"] == "WAIT"
+    assert market.quoted == [] and store.row["status"] == "OPEN"
+
+
+def test_enter_does_nothing_unless_planned():
+    store, market = FakeStore(row=dict(status="SKIPPED_SMALL_MOVE")), FakeMarket()
+    assert mp.enter(store, market, DAY, at(14, 46))["note"] == "nothing to enter"
+    assert market.quoted == []
