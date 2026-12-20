@@ -36,6 +36,11 @@ Pick one of these; don't use both, although the steps are idempotent so overlap 
 **Requirement:** each morning, the technical service's kite-token job must have run, because the access
 token comes from `KiteAccessToken`.
 
+**Settings:** the service reads only its own `intraday_analysis_service/.env` (or the file named by
+`INTRADAY_ENV_FILE`), never the repository root's `.env`. It needs `SUPABASE_CONN_STR` and `KITE_API_KEY`;
+see `.env.example`. No Kite login details are needed. On Railway there is no `.env`: the service's
+Variables take its place.
+
 ## Hosting on Railway
 
 On Railway the service is a **worker**: no web server, no domain and no health check. The container runs
@@ -46,9 +51,9 @@ On Railway the service is a **worker**: no web server, no domain and no health c
    - Root Directory: `intraday_analysis_service`
    - Config file: `intraday_analysis_service/railway.json` (Railway then builds the `Dockerfile` here)
    - Watch paths: `intraday_analysis_service/**`, so commits to the other services don't redeploy it
-3. **Variables:** set `SUPABASE_CONN_STR` and `KITE_API_KEY`. Copy them from your local `.env`, or reference
-   the technical service's variables, for example `${{technical-analysis.SUPABASE_CONN_STR}}`. No Volume is
-   needed: all state is in the database.
+3. **Variables:** set `SUPABASE_CONN_STR` and `KITE_API_KEY` only. Copy them, or reference the technical
+   service's variables, for example `${{technical-analysis.SUPABASE_CONN_STR}}`. No Volume is needed: all
+   state is in the database.
 4. **Resources:** about 512 MB of memory is plenty, since the process only wakes at 09:46, 14:45 and 15:15 IST.
 5. **Run only one scheduler.** Don't register the Windows tasks in `scripts/` as well.
 6. **Check it:**
@@ -86,13 +91,12 @@ python -m intraday_analysis_service.backtest --start 2024-01-01 --end 2026-12-17
   open of candle i+1, from 09:35 to 14:30.
 - **Exits:** at the target, at the stop, or at the close of the 15:10 candle. A candle that reaches both
   the target and the stop counts as a stop.
-- **Target and stop:** NIFTY moves taken from `NIFTY_TARGET_PCT` and `SL_PCT_EFFECTIVE` in .env, or from
-  `--target-pct` and `--stop-pct`.
+- **Target and stop:** NIFTY moves taken from the optional `NIFTY_TARGET_PCT` and `SL_PCT_EFFECTIVE` in the
+  service's `.env` (default 0.006 each), or from `--target-pct` and `--stop-pct`.
 - **Samples:** 2024–2025 is used to choose rules; 2026 is kept to check them.
 - **Data quality:** days with missing or filled-in candles are skipped and listed in `skipped_days.csv`.
 - **Output:** each run writes to `output/<run>/` (gitignored).
-- **Settings:** `.env` is read from the repository root, or from the path in `INTRADAY_ENV_FILE` (needed
-  in a git worktree).
+- **Settings:** see Running it: the service's own `.env`, or the file named by `INTRADAY_ENV_FILE`.
 
 ## Short-trade backtest
 

@@ -1,4 +1,7 @@
-"""Settings for the intraday module, read from the repository's .env file."""
+"""Settings for the intraday service, read from its own .env (intraday_analysis_service/.env), never the repository root's.
+
+On Railway there is no .env file: the service's Variables (SUPABASE_CONN_STR, KITE_API_KEY) are the environment.
+"""
 from __future__ import annotations
 
 import os
@@ -8,14 +11,13 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
 SERVICE_ROOT = Path(__file__).resolve().parent
 OUTPUT_DIR = SERVICE_ROOT / "output"
 
 
 def load_environment() -> None:
-    """Load INTRADAY_ENV_FILE, or the repository's .env, without overriding variables already set."""
-    path = Path(os.getenv("INTRADAY_ENV_FILE", str(REPO_ROOT / ".env")))
+    """Load INTRADAY_ENV_FILE, or the service's own .env, without overriding variables already set."""
+    path = Path(os.getenv("INTRADAY_ENV_FILE", str(SERVICE_ROOT / ".env")))
     if path.exists():
         load_dotenv(path, override=False)
 
@@ -23,7 +25,7 @@ def load_environment() -> None:
 def database_url() -> str:
     value = (os.getenv("SUPABASE_CONN_STR") or os.getenv("DATABASE_URL") or "").strip().strip('"').strip("'")
     if not value:
-        raise RuntimeError("SUPABASE_CONN_STR is not set; put it in .env or set INTRADAY_ENV_FILE.")
+        raise RuntimeError("SUPABASE_CONN_STR is not set; put it in intraday_analysis_service/.env or set INTRADAY_ENV_FILE.")
     return value
 
 
