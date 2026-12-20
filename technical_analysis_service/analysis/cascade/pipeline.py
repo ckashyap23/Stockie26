@@ -1,9 +1,7 @@
 """
 NIFTY production prediction pipeline.
 
-This is the PRODUCTION counterpart to the research harness in
-backtest/vectorbt_research/strategy_grid.py. The cascade engine (dataset assembly,
-labelling, scoring, walk-forward) is shared; production registers the
+The cascade engine (dataset assembly, labelling, scoring, walk-forward) runs the
 strategy_registry.yaml SIGNAL roster and captures one final prediction per day.
 
 Pipeline:
@@ -45,9 +43,7 @@ _repo_root = SERVICE_ROOT
 load_environment()
 
 # â”€â”€ shared cascade engine (single source of truth, shared with the experiment) â”€
-# Production registers ONLY the production signal roster; the research harness
-# (backtest/vectorbt_research/strategy_grid.py) registers the full roster on the same
-# engine, so the two pipelines share the engine yet diverge on strategies.
+# Production registers the SIGNAL roster from strategy_registry.yaml.
 from technical_analysis_service.analysis.cascade.constants import (
     _VIX_COLS, _BASE_STR_COLS, WF_WINDOW, PRODUCTION_BACKTEST_START,
     CALL, PUT, FLAT,
@@ -84,7 +80,7 @@ STRATEGY_MEASUREMENT_OUTPUT = (
 # Columns kept in the production CSV: the raw market data (prices, volume, India
 # VIX), the cascade's final_prediction and the realised
 # actual_trade_label. Every technical feature column from the feature store is
-# dropped â€” those belong to research, not to the production prediction record.
+# dropped â€” they are not part of the production prediction record.
 _PRODUCTION_COLS = [
     "signal_date", "next_trade_date",
     "open_915", "high_day", "low_day", "close_1515",
@@ -588,8 +584,7 @@ def generate_prediction_csv(
     current unresolved day) and write the production prediction CSV + summary.
 
     The final prediction uses the shared cascade engine
-    (src/technical_analysis/cascade) with the PROMOTED strategy roster â€” the same
-    engine the research harness drives with the full roster. Extra legacy keyword
+    (src/technical_analysis/cascade) with the SIGNAL strategy roster. Extra legacy keyword
     arguments are accepted and ignored for backward compatibility with older
     callers."""
     if underlying.upper() != "NIFTY":

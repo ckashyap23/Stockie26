@@ -17,7 +17,6 @@ from technical_analysis_service.data_manager.macro_factor_loader import (
     participant_oi_archive_url,
 )
 from technical_analysis_service.analysis.cascade.constants import CALL, FLAT, PUT
-from technical_analysis_service.analysis.cascade.strategies import macro_direction
 from technical_analysis_service.analysis.cascade.engine import score_directional_label
 from technical_analysis_service.analysis.macro_features import calculate_macro_features
 
@@ -173,14 +172,6 @@ def test_macro_composite_renormalizes_fixed_weights_when_input_missing() -> None
     ) / 0.75
 
     assert latest["macro_risk_off"] == pytest.approx(expected)
-
-
-def test_macro_direction_applies_entry_and_half_threshold_exit_bands() -> None:
-    scores = [0.80, 0.60, 0.36, -0.80, -0.50, -0.36, 0.80, np.nan]
-    signal = macro_direction(pd.DataFrame({"macro_risk_off": scores}))[
-        "strategy_MacroDirection_signal"
-    ]
-    assert signal.tolist() == [PUT, PUT, FLAT, CALL, CALL, FLAT, PUT, FLAT]
 
 
 def test_macro_trailing_window_reads_environment(monkeypatch) -> None:

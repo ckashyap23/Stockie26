@@ -92,8 +92,8 @@ def streak_continuation_call(df: pd.DataFrame) -> dict[str, pd.Series]:
     return {'strategy_StreakContinuationCall_signal': streak_continuation_details(df).prediction}
 
 
-def research_conflict_signals(call: pd.Series, exhaustion_put: pd.Series) -> pd.DataFrame:
-    """Research overlay only: confirmed continuation CALL suppresses exhaustion PUT."""
+def exhaustion_conflict_signals(call: pd.Series, exhaustion_put: pd.Series) -> pd.DataFrame:
+    """Report view of the engine rule: a confirmed continuation CALL suppresses exhaustion PUT."""
     conflict = call.eq(CALL).fillna(False) & exhaustion_put.eq('PUT').fillna(False)
     return pd.DataFrame({'continuation_call':call, 'exhaustion_put_original':exhaustion_put,
-        'conflict':conflict, 'exhaustion_put_research_overlay':exhaustion_put.where(~conflict, FLAT)})
+        'conflict':conflict, 'exhaustion_put_suppressed':exhaustion_put.where(~conflict, FLAT)})

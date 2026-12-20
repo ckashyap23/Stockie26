@@ -11,11 +11,12 @@ def test_api_protects_dashboard_and_jobs_but_keeps_health_public(monkeypatch, tm
     app = create_app(job_store=JobStore(tmp_path))
     client = app.test_client()
     assert client.get("/health").status_code == 200
-    assert client.get("/research").status_code == 401
+    assert client.get("/production").status_code == 401
     assert client.post("/api/v1/jobs", json={"task": "paper.entry"}).status_code == 401
     response = client.get("/api/v1/tasks", headers={"Authorization": "Bearer test-secret"})
     assert response.status_code == 200
-    assert {"research", "production.predict", "production.signal", "paper.entry", "paper.monitor"} <= set(response.json["tasks"])
+    assert {"production.predict", "production.signal", "paper.entry", "paper.monitor"} <= set(response.json["tasks"])
+    assert "research" not in response.json["tasks"]
 
 
 def test_without_a_key_everything_but_health_is_refused_unless_explicitly_opened(monkeypatch, tmp_path):
@@ -23,7 +24,7 @@ def test_without_a_key_everything_but_health_is_refused_unless_explicitly_opened
     monkeypatch.delenv("TECHNICAL_ANALYSIS_ALLOW_UNAUTHENTICATED", raising=False)
     client = create_app(job_store=JobStore(tmp_path)).test_client()
     assert client.get("/health").status_code == 200
-    assert client.get("/research").status_code == 503
+    assert client.get("/production").status_code == 503
     assert client.post("/api/v1/jobs", json={"task": "paper.entry"}).status_code == 503
     monkeypatch.setenv("TECHNICAL_ANALYSIS_ALLOW_UNAUTHENTICATED", "1")
     assert client.get("/api/v1/tasks").status_code == 200
@@ -37,8 +38,8 @@ def test_jobs_validate_request_serialize_and_persist(monkeypatch, tmp_path):
     client = create_app(job_store=store).test_client()
     assert client.post("/api/v1/jobs", json=[]).status_code == 400
     assert client.post("/api/v1/jobs", json={"task": "arbitrary.module"}).status_code == 400
-    assert client.post("/api/v1/jobs", json={"task": "research", "args": "--help"}).status_code == 400
-    response = client.post("/api/v1/jobs", json={"task": "research", "args": ["--help"]})
+    assert client.post("/api/v1/jobs", json={"task": "production.predict", "args": "--help"}).status_code == 400
+    response = client.post("/api/v1/jobs", json={"task": "production.predict", "args": ["--help"]})
     assert response.status_code == 202
     job_id = response.json["id"]
     assert client.get(response.headers["Location"]).json["state"] == "running"
@@ -81,4 +82,4 @@ def test_production_and_paper_read_api_validate_dates(monkeypatch, tmp_path):
     assert client.get("/api/v1/paper/trades?trade_date=bad").status_code == 400
     assert client.get("/api/v1/paper/trades").json["rows"][0]["status"] == "OPEN"
     strategies = client.get("/api/v1/strategies").json["strategies"]
-    assert {"SIGNAL", "RESEARCH"} <= {item["strategy_type"] for item in strategies}
+    assert {item["strategy_type"] for item in strategies} == {"SIGNAL"}

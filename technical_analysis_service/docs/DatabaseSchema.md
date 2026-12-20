@@ -30,7 +30,7 @@ Supabase/Postgres is the durable store for production data. Local CSVs under
   fields through migrations or guarded DDL.
 - Prediction consumers should use `effective_prediction` for actionable
   direction.
-- Research and production backtests grade NIFTY predictions only. Historical
+- Production backtests grade NIFTY predictions only. Historical
   option selections, snapshots, OHLC, and option PnL are not backtest inputs.
 - Option market data is forward-only for paper trading. `OptionOhlc` permits
   one logical row for each option instrument, trade date, and interval,

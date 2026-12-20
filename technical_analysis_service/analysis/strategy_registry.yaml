@@ -1,29 +1,6 @@
 version: 6
 
 variants:
-  PullbackCall_DeepWashout:
-    direction: CALL
-    strategy_type: RESEARCH
-    definition: "CALL when range_position_20d <= 0.25 AND vix_close <= vix_quiet_max AND rsi5 <= 30."
-  DeclineContinuationPut_ATR:
-    direction: PUT
-    strategy_type: RESEARCH
-    definition: "PUT when ret_3d <= -0.5*(atr14/close_1515) AND ma5d_slope < 0 AND range_position_10d >= 0.20 AND bb_width >= bb_width_min."
-  BreakdownPut_20d:
-    direction: PUT
-    strategy_type: RESEARCH
-    definition: "PUT at/below prior 20-session low with bb_width >= 6.5% AND support_broken_10d = true."
-  RsiReversion_6040:
-    direction: TWO_SIDED
-    strategy_type: RESEARCH
-    definition: "CALL when rsi14 <= 40; PUT when rsi14 >= 60."
-  DRIFT_PROBE_PUT: {direction: PUT, strategy_type: RESEARCH, definition: "PUT when nifty_drift_pct <= -DRIFT_PROBE_MIN_PCT."}
-
-  BollingerMeanReversion:
-    direction: TWO_SIDED
-    strategy_type: RESEARCH
-    definition: "CALL when close_1515 < bb_lower; PUT when close_1515 > bb_upper."
-
   ReversalCall:
     direction: CALL
     strategy_type: SIGNAL
@@ -59,12 +36,7 @@ variants:
     strategy_type: SIGNAL
     definition: "PUT when range_position_20d >= 0.8, rsi5 > 70, pcr_oi <= 1.15, close_1515 is in the bottom half of [low_day, high_day], and close_1515 <= close_1415 - 0.15*atr14. Trade policy: target/stop from TARGET_PCT_EFFECTIVE / SL_PCT_EFFECTIVE in .env, time exit 15:15."
 
-  MacroDirection:
-    direction: TWO_SIDED
-    strategy_type: RESEARCH
-    definition: "PUT when macro_risk_off >= 0.75 and CALL when <= -0.75. Retain PUT while >= 0.375 and CALL while <= -0.375; otherwise NO_POSITION."
-
   StreakContinuationCall:
     direction: CALL
     strategy_type: SIGNAL
-    definition: "EOD D: 3+ consecutive close>open sessions AND ret_3d>=1%; breadth ratio and 3-session mean>=1.5; close range position>=0.7; efficiency_5d>=0.6. No breakout branch. Next-open gap must be [-0.5,1.5] ATR; signal-day vix_chg_pct<=10%. Missing required data is ungraded. Research overlay suppresses UptrendExhaustionPut on confirmed CALLs only. Next-open entry; target/stop from TARGET_PCT_EFFECTIVE / SL_PCT_EFFECTIVE in .env; time exit 15:10 IST; size 0.5x."
+    definition: "EOD D: 3+ consecutive close>open sessions AND ret_3d>=1%; breadth ratio and 3-session mean>=1.5; close range position>=0.7; efficiency_5d>=0.6. No breakout branch. Next-open gap must be [-0.5,1.5] ATR; signal-day vix_chg_pct<=10%. Missing required data is ungraded. The engine suppresses UptrendExhaustionPut on confirmed CALLs only. Next-open entry; target/stop from TARGET_PCT_EFFECTIVE / SL_PCT_EFFECTIVE in .env; time exit 15:10 IST; size 0.5x."

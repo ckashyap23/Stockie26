@@ -46,8 +46,8 @@ def traced_production_rules(base: pd.DataFrame):
     Only trusted local source is compiled. No rule thresholds or trading functions
     are changed, and the captured signals are checked against the original call.
     """
-    from technical_analysis_service.analysis.cascade.strategies import nifty_2026_call_put_research
-    fn = nifty_2026_call_put_research
+    from technical_analysis_service.analysis.cascade.strategies import nifty_2026_call_put
+    fn = nifty_2026_call_put
     tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
     definition = tree.body[0]
     definition.name = '_audited_rules'
@@ -156,7 +156,6 @@ def build_audit(start: date, end: date, focus_start: date):
     from technical_analysis_service.analysis.cascade.engine import gather_signals
     from technical_analysis_service.analysis.cascade.strategies import ALL_PRODUCTION_STRATEGIES
     from technical_analysis_service.analysis.strategy_registry import get_strategy_registry
-    from technical_analysis_service.backtest.vectorbt_research.strategy_grid import DEFAULT_VARIANTS
     from technical_analysis_service.common.config import get_underlying_lookback_days
 
     base = build_base().sort_values('signal_date').reset_index(drop=True)
@@ -178,8 +177,7 @@ def build_audit(start: date, end: date, focus_start: date):
     selected = base.loc[mask].copy()
     registry = get_strategy_registry()
     prod = gather_signals(base, ALL_PRODUCTION_STRATEGIES)
-    research = {variant.name: variant.signal_fn(base) for variant in DEFAULT_VARIANTS}
-    signals = {**prod, **research}
+    signals = dict(prod)
     _, traced = traced_production_rules(base)
     predicates = predicate_rows(base, selected.index, traced)
     failures = predicates[~predicates['passed']]
@@ -298,7 +296,6 @@ def export(start, end, focus_start, destination, metrics_file=None):
         ('Missing data','Calendar_coverage exposes missing feature/prediction rows. Rule_conditions reports predicate truth and missing referenced inputs separately.'),
         ('Calendar gaps','Missing feature sessions are explicit unscored rows. actual_trade_label preserves the engine label; scoring_label is NULL when the feature-row shift skips an expected exchange session, so precision/recall excludes those labels.'),
         ('Predicates','Compiled from trusted local production-rule source; predicates preserve nested ORs and reproduced votes are asserted equal to the original function.'),
-        ('Research','RESEARCH strategies cannot create a production decision. Their rows here are for comparison.'),
         ('Use','Offline diagnostics. Outcome/context columns include hindsight information and must not be used as contemporaneous trading inputs.'),
         ('Changes','Read-only against the trading database. No production strategy, threshold, guard or paper/live order is changed.'),
     ]

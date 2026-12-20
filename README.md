@@ -5,7 +5,7 @@ The application is split into two independent backend services, each hostable on
 | Location | Purpose |
 | --- | --- |
 | `flask_app.py` | Direct launcher for the current dashboard and technical-analysis API (port 5000) |
-| `technical_analysis_service/` | Research strategies, production predictions, option selection, paper trading and the daily job roster |
+| `technical_analysis_service/` | Production strategies, production predictions, option selection, paper trading and the daily job roster |
 | `news_signal_service/` | Overnight macro news score: seeded events -> headlines -> LLM judge -> one signed NIFTY score per trade date |
 | `nifty_trigger_research/` | Retrospective research notebooks and spreadsheets (not part of either service) |
 

@@ -73,55 +73,6 @@ adjustment_sets:
       gte: 85
       add: 3
 strategies:
-  BollingerMeanReversion:
-    style: bounce
-    base_score: 67
-    adjustments: [call_headroom, put_room]
-  MACD_EMA5_20:
-    style: trend_momentum
-    base_score: 70
-    adjustments: [call_headroom, put_room]
-
-  # Production and research strategy scoring
-  PullbackCall_DeepWashout:
-    style: bounce
-    base_score: 73
-    adjustments: [call_headroom, call_rebound_confirmation, calm_low_vol]
-  PullbackCall_TrendIntact:
-    style: bounce
-    base_score: 74
-    adjustments: [call_headroom, call_rebound_confirmation]
-  DeclineContinuationPut_ATR:
-    style: trend_momentum
-    base_score: 74
-    adjustments: [put_room, put_momentum_confirmation, high_vix]
-  DeclineContinuationPut_ATR_v2:
-    style: trend_momentum
-    base_score: 74
-    adjustments: [put_room, put_momentum_confirmation, high_vix]
-
-  BreakdownPut_20d:
-    style: trend_momentum
-    base_score: 75
-    adjustments: [put_room, put_momentum_confirmation, high_vix]
-
-  ExpansionVotes_Strong:
-    style: trend_momentum
-    base_score: 72
-    adjustments: [call_headroom, put_room, expansion, high_vix]
-
-  RsiReversion_6040:
-    style: bounce
-    base_score: 70
-    adjustments: [high_vix]
-  DRIFT_PROBE_PUT:
-    style: trend_momentum
-    base_score: 72
-    adjustments: [put_room]
-  MacroDirection:
-    style: macro_regime
-    base_score: 72
-    adjustments: []
   StreakContinuationCall:
     style: trend_momentum
     base_score: 72

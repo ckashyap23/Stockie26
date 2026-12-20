@@ -1,4 +1,4 @@
-"""Canonical flat strategy registry shared by research and production."""
+"""Canonical flat strategy registry for the production strategies."""
 from __future__ import annotations
 
 
@@ -23,10 +23,6 @@ class StrategyMeta:
     @property
     def can_hard_trade(self) -> bool:
         return self.strategy_type == "SIGNAL"
-
-    @property
-    def is_diagnostic_only(self) -> bool:
-        return self.strategy_type == "RESEARCH"
 
 
 class StrategyRegistry:

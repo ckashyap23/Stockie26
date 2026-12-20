@@ -1,6 +1,5 @@
 """Explicit runnable workflows. Importing the service starts no pipeline."""
 TASKS = {
-    "research": "backtest.vectorbt_research.strategy_grid",
     "production.predict": "scripts.daily_NIFTY.daily_nifty_prediction",
     "production.signal": "scripts.daily_NIFTY.daily_nifty_signal",
     "production.options": "scripts.daily_NIFTY.daily_option_selection",

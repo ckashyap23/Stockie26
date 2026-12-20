@@ -1,13 +1,12 @@
 # technical_analysis_service
 
-Independent Stockie backend for the existing research strategies, production predictions, option selection and paper trading. The strategy calculations and trading rules are retained. This folder can be copied to another repository and installed on its own.
+Independent Stockie backend for the production strategies, production predictions, option selection and paper trading. The strategy calculations and trading rules are retained. This folder can be copied to another repository and installed on its own.
 
 ## Ownership
 
 | Location | Responsibility |
 | --- | --- |
 | `analysis/` | Strategy registry, cascade engine, prediction features, scoring and option selection |
-| `backtest/vectorbt_research/` | Full research strategy grid |
 | `backtest/production/` | Production option-selection backfill and P&L replay |
 | `backtest/vectorbt_trades/` | Replay of executed paper trades; optional VectorBT integration |
 | `execution/` | Paper entries, position sizing, OCO monitoring, charges and exits |
@@ -15,10 +14,10 @@ Independent Stockie backend for the existing research strategies, production pre
 | `common/` | Settings and shared models |
 | `scripts/` | Daily workflows, feature calculations, calendar maintenance and backfills |
 | `diagnostics/` | Miss analysis, diagnostic exports and data-quality checks |
-| `dashboard.py` | Existing Research, Production and Trades views |
+| `dashboard.py` | Production and Trades views |
 | `app.py`, `jobs.py`, `tasks.py` | HTTP API and allowlisted background tasks |
 
-`analysis/strategy_registry.yaml` is the strategy source of truth. Its `SIGNAL` entries power production; `RESEARCH` entries remain available to research. No strategies were promoted or removed as part of extraction. `effective_prediction` remains the trading decision used downstream.
+`analysis/strategy_registry.yaml` is the strategy source of truth. It lists only the 8 production strategies, all of type `SIGNAL`. The research strategy grid and its `RESEARCH` entries were removed in December 2026. `effective_prediction` remains the trading decision used downstream.
 
 The news backend is independent. This service does not import `news_signal_service`, `src/news_sentiment`, news models or news scraping dependencies. Existing numeric macro/global-index features and the scheduled-event guard remain here because current strategies consume them. A future news-signal integration should use an explicit API or database contract.
 
@@ -38,11 +37,11 @@ Copy-Item technical_analysis_service/.env.example technical_analysis_service/.en
 technical_analysis_service/.venv/Scripts/python -m technical_analysis_service serve
 ```
 
-The service listens at `http://127.0.0.1:5001`. Existing pages are `/research`, `/production` and `/trades`; `/health` is the process health check. Starting the server does not run market refresh, predictions or paper trades. An external scheduler or an API request starts each workflow.
+The service listens at `http://127.0.0.1:5001`. Existing pages are `/production` and `/trades` (`/` opens `/production`); `/health` is the process health check. Starting the server does not run market refresh, predictions or paper trades. An external scheduler or an API request starts each workflow.
 
 For an extracted folder, run `pip install ".[dev]"` inside that folder, then `technical-analysis-service serve`. Installation includes all local code and YAML/SQL resources. Optional extras:
 
-- `[research]`: VectorBT; the existing replay fallback remains available without it.
+- `[research]`: VectorBT for the paper-trade replay; the existing replay fallback remains available without it.
 - `[azure]`: Azure SQL's Python ODBC client; the host also needs its ODBC driver. Supabase is the default and does not import ODBC.
 - `[broker-login]`: Playwright and TOTP helpers for the optional interactive Kite token tool. Install Chromium with `python -m playwright install chromium` when using it.
 - `[calendar]`: exchange calendars for calendar generation.
@@ -60,8 +59,6 @@ Railway setup, the daily job roster and the news-score column are in [docs/railw
 
 ```powershell
 python -m technical_analysis_service tasks
-python -m technical_analysis_service run research -- --help
-python -m technical_analysis_service run research -- --start 2024-01-01 --end 2026-11-06
 python -m technical_analysis_service run production.predict -- --start 2026-11-01 --end 2026-11-06
 python -m technical_analysis_service run production.signal
 python -m technical_analysis_service run paper.entry
@@ -99,7 +96,7 @@ Diagnostic commands are not part of the normal scheduled task roster. The Produc
 Example job body:
 
 ```json
-{"task":"research","args":["--start","2024-01-01","--end","2026-11-06"]}
+{"task":"production.predict","args":["--start","2026-11-01","--end","2026-11-06"]}
 ```
 
 Arguments are passed as individual strings to an allowlisted Python module, without a shell. Invalid requests return 400. The API allows one running job at a time to prevent concurrent artifact writes; another submission returns 409. Jobs report `running`, `done` or `failed`. Status and logs persist under `<output>/jobs`; this is a single-host job runner, not a distributed queue. Do not terminate the service during a running job: execution is owned by that process, and interrupted jobs are not automatically retried. If it is terminated, reconcile the running process and persisted job state before submitting another task. The original dashboard's background job controls retain their existing behavior.

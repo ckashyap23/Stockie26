@@ -1,4 +1,4 @@
-"""Read-only research backfill, label metrics, conflicts and intraday trade replay."""
+"""Read-only StreakContinuationCall backfill, label metrics, conflicts and intraday trade replay."""
 from __future__ import annotations
 
 import argparse
@@ -12,7 +12,7 @@ import pandas as pd
 
 from technical_analysis_service.common.config import get_sl_pct_for_strategy, get_target_pct_for_strategy
 from technical_analysis_service.analysis.cascade.streak_continuation import (
-    NAME, TRADE_POLICY, streak_continuation_details, research_conflict_signals,
+    NAME, TRADE_POLICY, streak_continuation_details, exhaustion_conflict_signals,
     add_streak_history_context)
 from .strategy_miss_audit import (_stored_and_calendar, calendar_alignment,
                                  classify_outcomes, _excel_ready)
@@ -100,11 +100,11 @@ def summary_rows(daily):
 
 def backfill(start: date, end: date, destination: Path):
     from technical_analysis_service.analysis.cascade.dataset import build_base
-    from technical_analysis_service.analysis.cascade.strategies import nifty_2026_call_put_research
+    from technical_analysis_service.analysis.cascade.strategies import nifty_2026_call_put
     from technical_analysis_service.common.config import get_underlying_lookback_days, get_nifty_target_pct
     from technical_analysis_service.runtime import SERVICE_ROOT
     if get_underlying_lookback_days()!=1 or not np.isclose(get_nifty_target_pct(),.006):
-        raise ValueError('This research requires the existing one-session 0.6% label configuration')
+        raise ValueError('This backfill requires the existing one-session 0.6% label configuration')
     destination.mkdir(parents=True,exist_ok=True)
     base=build_base().sort_values('signal_date').reset_index(drop=True)
     base['signal_date']=pd.to_datetime(base.signal_date).dt.strftime('%Y-%m-%d')
@@ -116,8 +116,8 @@ def backfill(start: date, end: date, destination: Path):
     base['calendar_alignment_valid']=calendar_alignment(base,trading,1)
     base['calendar_record_available']=base.signal_date.isin(known_dates)
     detail=streak_continuation_details(base)
-    put=nifty_2026_call_put_research(base)['strategy_UptrendExhaustionPut_signal']
-    overlay=research_conflict_signals(detail.prediction,put)
+    put=nifty_2026_call_put(base)['strategy_UptrendExhaustionPut_signal']
+    overlay=exhaustion_conflict_signals(detail.prediction,put)
     fields=['signal_date','next_trade_date','actual_trade_label','calendar_alignment_valid',
         'calendar_record_available','history_break','open_915','close_1515','high_day','low_day',
         'recent_high_10d','recent_high_20d','ret_3d','trend_efficiency_5d',
@@ -161,7 +161,7 @@ def backfill(start: date, end: date, destination: Path):
         ('Conflict','This report displays the original and suppressed exhaustion PUT. Production gather_signals also applies suppression when StreakContinuationCall is a SIGNAL.'),
         ('Trade policy',json.dumps(TRADE_POLICY)),
         ('Trade replay','Underlying 5m OHLC from 09:15 entry to 15:10 bar OPEN. Missing earlier bars, entry-source mismatches and invalid bars are ungraded. If stop and target touch in one bar, report bounds, never assume a win. Special sessions without 09:15 entry remain unavailable.'),
-        ('Size','0.5x is a research exposure multiplier. No fractional exchange lot is submitted. Returns are underlying returns, not option premium P&L; fees/slippage omitted.'),
+        ('Size','0.5x is the strategy exposure multiplier. No fractional exchange lot is submitted. Returns are underlying returns, not option premium P&L; fees/slippage omitted.'),
         ('Label versus exit','Existing full-session +0.6% touch label is scored separately from stop-before-target or 15:10 exit. A label hit can occur after a stop or after time exit.'),
         ('Validation','Hypothesis selected after examining a known rally; retrospective results are not independent out-of-sample validation. Registry promotion is an explicit user decision.'),
     ]
@@ -169,7 +169,7 @@ def backfill(start: date, end: date, destination: Path):
         'Fired_signals':fires,'EOD_setups':daily[daily.rule_eod_setup],
         'Precision_misses':daily[daily.source_precision_miss],
         'Recall_misses':daily[daily.source_recall_miss],
-        'Ungraded':daily[~daily.source_graded], 'Daily_research':daily,
+        'Ungraded':daily[~daily.source_graded], 'Daily':daily,
         'Conflicts':daily[daily.conflict], 'Trade_replay':pd.DataFrame(trades), 'Coverage':coverage}
     workbook=destination/'StreakContinuationCall_2024_to_date.xlsx'
     with pd.ExcelWriter(workbook,engine='openpyxl') as writer:
@@ -183,13 +183,13 @@ def backfill(start: date, end: date, destination: Path):
                     for cell in sheet[column[0].column_letter][1:]: cell.number_format='0.00%'
         writer.sheets['Readme'].column_dimensions['B'].width=125
     metadata=dict(start=str(start),end=str(end),source_sessions=len(daily),
-        trade_policy=TRADE_POLICY,vix_basis='SIGNAL_DAY_CLOSE_TO_CLOSE',conflict_scope='RESEARCH_OVERLAY_ONLY',
+        trade_policy=TRADE_POLICY,vix_basis='SIGNAL_DAY_CLOSE_TO_CLOSE',conflict_scope='ENGINE_RULE_REPORT',
         missing_feature_dates=coverage.loc[coverage.is_trading_day.eq(True) & ~coverage.features_available,'calendar_date'].tolist(),
         missing_calendar_dates=coverage.loc[~coverage.calendar_record_available,'calendar_date'].tolist(),
         strategy_sha256=hashlib.sha256((SERVICE_ROOT/'analysis/cascade/streak_continuation.py').read_bytes()).hexdigest())
     (destination/'metadata.json').write_text(json.dumps(metadata,indent=2)+'\n',encoding='utf-8')
-    # Cache only research input data so diagnostics can be reproduced without another DB fetch.
-    base.to_pickle(destination/'research_input_snapshot.pkl')
+    # Cache only the input data so diagnostics can be reproduced without another DB fetch.
+    base.to_pickle(destination/'input_snapshot.pkl')
     print(frames['Summary'].to_string(index=False),flush=True)
     print('Statuses: '+daily.rule_status.value_counts().to_json(),flush=True)
     print('Conflicts: '+str(int(daily.conflict.sum())),flush=True)

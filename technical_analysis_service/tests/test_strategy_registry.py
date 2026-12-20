@@ -1,13 +1,27 @@
-from technical_analysis_service.backtest.vectorbt_research.strategy_grid import RESEARCH_VARIANTS
+from technical_analysis_service.analysis.cascade.strategies import ALL_PRODUCTION_STRATEGIES
 from technical_analysis_service.analysis.strategy_registry import get_strategy_registry
 
-def test_every_research_variant_has_strategy_metadata():
+PRODUCTION_STRATEGIES = {
+    "ReversalCall",
+    "UptrendSelloffCall",
+    "DowntrendBounceCall",
+    "TrendPullbackCall",
+    "DowntrendContinuationPut",
+    "UptrendExhaustionPut",
+    "ReversalPut",
+    "StreakContinuationCall",
+}
+
+
+def test_registry_holds_only_the_production_strategies():
     registry = get_strategy_registry()
-    registry.validate_complete(variant.name for variant in RESEARCH_VARIANTS)
+    assert set(registry.variants) == PRODUCTION_STRATEGIES
+    assert {registry.get_meta(name).strategy_type for name in registry.variants} == {"SIGNAL"}
 
 
-def test_research_grid_only_contains_approved_research_variants():
-    assert {variant.name for variant in RESEARCH_VARIANTS} == {
+def test_removed_research_strategies_are_gone():
+    registry = get_strategy_registry()
+    for name in (
         "PullbackCall_DeepWashout",
         "DeclineContinuationPut_ATR",
         "BreakdownPut_20d",
@@ -15,43 +29,25 @@ def test_research_grid_only_contains_approved_research_variants():
         "DRIFT_PROBE_PUT",
         "BollingerMeanReversion",
         "MacroDirection",
-    }
+    ):
+        try:
+            registry.get_meta(name)
+        except KeyError:
+            continue
+        raise AssertionError(f"{name} should not remain in strategy metadata")
 
 
-def test_macro_direction_is_research_only():
-    assert get_strategy_registry().get_meta("MacroDirection").strategy_type == "RESEARCH"
+def test_every_generated_production_signal_is_registered():
+    import pandas as pd
+
+    registry = get_strategy_registry()
+    frame = pd.DataFrame({"signal_date": pd.date_range("2026-01-01", periods=3)})
+    emitted = set()
+    for fn in ALL_PRODUCTION_STRATEGIES.values():
+        emitted |= {col.replace("strategy_", "").replace("_signal", "") for col in fn(frame)}
+    registry.validate_complete(emitted)
+    assert emitted == PRODUCTION_STRATEGIES
 
 
 def test_no_active_strategy_level_global_guards():
-    registry = get_strategy_registry()
-    active_names = {variant.name for variant in RESEARCH_VARIANTS} | set(registry.variants)
-    assert not any("_Global" in name for name in active_names)
-
-
-def test_bollinger_watch_variants_are_removed():
-    registry = get_strategy_registry()
-    for name in (
-        "BollingerMeanReversion_RelaxedVolWatch",
-        "BollingerMeanReversion_BorderlineTrendWatch",
-        "BollingerMeanReversion_BandProximityWatch",
-    ):
-        try:
-            registry.get_meta(name)
-        except KeyError:
-            continue
-        raise AssertionError(f"{name} should not remain in strategy metadata")
-
-
-def test_deleted_calm_fade_variants_are_removed_from_metadata_and_research_grid():
-    registry = get_strategy_registry()
-    names = {variant.name for variant in RESEARCH_VARIANTS}
-    for name in (
-        "CalmFadePut_Overbought",
-        "CalmFadePut_ContextOverbought",
-    ):
-        assert name not in names
-        try:
-            registry.get_meta(name)
-        except KeyError:
-            continue
-        raise AssertionError(f"{name} should not remain in strategy metadata")
+    assert not any("_Global" in name for name in get_strategy_registry().variants)

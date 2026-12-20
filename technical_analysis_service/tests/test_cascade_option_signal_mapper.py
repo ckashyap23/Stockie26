@@ -23,9 +23,9 @@ def test_enrich_option_signal_columns_uses_final_prediction_as_direction() -> No
     )
     final_prediction = pd.Series(["CALL", "NO_POSITION"], index=df.index)
     signals = {
-        "ExpansionVotes_Strong": pd.Series(["CALL", "NO_POSITION"], index=df.index)
+        "StreakContinuationCall": pd.Series(["CALL", "NO_POSITION"], index=df.index)
     }
-    eligibility = ({"ExpansionVotes_Strong": 0.857}, {})
+    eligibility = ({"StreakContinuationCall": 0.857}, {})
 
     enriched = enrich_option_signal_columns(df, final_prediction, signals, eligibility)
 
@@ -33,10 +33,10 @@ def test_enrich_option_signal_columns_uses_final_prediction_as_direction() -> No
     assert "setup_type" not in enriched.columns
     assert enriched.loc[0, "direction"] == "CALL"
     assert pd.isna(enriched.loc[0, "stock_regime"])
-    assert enriched.loc[0, "primary_strategy"] == "ExpansionVotes_Strong"
+    assert enriched.loc[0, "primary_strategy"] == "StreakContinuationCall"
     assert enriched.loc[0, "signal_style"] == "trend_momentum"
-    assert enriched.loc[0, "strength_label"] == "STRONG"
-    assert enriched.loc[0, "strength_score"] == 94.0
+    assert enriched.loc[0, "strength_label"] == "MODERATE"
+    assert enriched.loc[0, "strength_score"] == 72.0
     assert enriched.loc[0, "confidence_level"] == 0.857
     assert enriched.loc[1, "direction"] == "NO_POSITION"
     assert pd.isna(enriched.loc[1, "strength_score"])

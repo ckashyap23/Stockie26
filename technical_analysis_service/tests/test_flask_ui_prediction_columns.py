@@ -11,36 +11,12 @@ from technical_analysis_service.dashboard import (
     load_strategy_definition_map,
     prepare_ui_dataframe,
     production_default_end,
-    research_controls,
-    research_predictions_table,
 )
 
 
 def test_production_prediction_display_defaults_to_2026_through_latest_date():
     assert PRODUCTION_DISPLAY_START == date(2026, 1, 1)
     assert production_default_end() == date.today()
-
-
-def test_research_grid_has_no_option_target_controls():
-    with app.test_request_context():
-        controls = research_controls()
-    assert 'name="target_pct"' not in controls
-    assert 'id="leaderboard-family-filter"' not in controls
-    assert 'id="leaderboard-type-filter"' not in controls
-    assert 'name="variants"' not in controls
-    assert "Variant run selection" not in controls
-    assert "PullbackCall_TrendIntact" not in controls
-    assert "DRIFT_PROBE" not in controls
-    assert 'name="start"' not in controls
-    assert 'name="end"' not in controls
-    assert "Evaluation policy" not in controls
-
-
-def test_research_grid_has_no_option_stop_controls():
-    with app.test_request_context():
-        controls = research_controls()
-    assert 'name="stop_loss_pct"' not in controls
-    assert "No stop loss" not in controls
 
 
 def test_analyze_misses_runs_script_and_returns_two_downloads(tmp_path, monkeypatch):
@@ -99,98 +75,6 @@ def test_ui_creates_predicted_column_when_only_effective_value_exists():
 
     assert displayed.columns.tolist() == ["Predicted"]
     assert displayed.loc[0, "Predicted"] == "PUT"
-
-
-def test_research_leaderboard_has_no_family_or_variant_controls(tmp_path, monkeypatch):
-    monkeypatch.setattr(flask_app, "RESEARCH_OUTPUT_DIR", tmp_path)
-    pd.DataFrame([{
-        "strategy_variant": "MacroDirection", "side": "CALL",
-        "intent_F1": 0.5, "qualityBased_F1": 0.4,
-    }]).to_csv(tmp_path / "strategy_grid_leaderboard.csv", index=False)
-    pd.DataFrame([{
-        "signal_date": "2026-06-01", "trade_date": "2026-06-02", "strategy_variant": "MacroDirection",
-        "strategy_type": "RESEARCH", "prediction": "CALL",
-    }]).to_csv(tmp_path / "strategy_grid_predictions.csv", index=False)
-    response = app.test_client().get("/research")
-
-    assert response.status_code == 200
-    page = response.get_data(as_text=True)
-    assert 'id="leaderboard-family-filter"' not in page
-    assert 'id="leaderboard-type-filter"' not in page
-    assert "Variant run selection" not in page
-    assert "strategy_family" not in page
-    assert "strategy_type" in page
-    assert "MacroDirection" in page
-    assert "â­" not in page
-    assert "<th>Quality F1</th>" in page
-    assert "<th>watch_promotions</th>" not in page
-    assert "<th>watch_promotion_precision</th>" not in page
-    assert "<th>watch_promotion_recall</th>" not in page
-
-
-def test_research_leaderboard_uses_current_strategy_metadata(tmp_path, monkeypatch):
-    output_dir = tmp_path / "research"
-    output_dir.mkdir()
-    monkeypatch.setattr(flask_app, "RESEARCH_OUTPUT_DIR", output_dir)
-    monkeypatch.setattr(flask_app, "RESEARCH_OUTPUT_FILES", {
-        **flask_app.RESEARCH_OUTPUT_FILES,
-        "leaderboard": "strategy_grid_leaderboard.csv",
-    })
-    pd.DataFrame([
-        {
-                "strategy_variant": "MacroDirection",
-                "strategy_type": "SIGNAL",
-            "target_pct": 0.05,
-            "trades": 1,
-        },
-        {
-                "strategy_variant": "OldRemovedVariant",
-            "strategy_type": "TRADE_ELIGIBLE",
-            "target_pct": 0.05,
-            "trades": 0,
-        },
-    ]).to_csv(output_dir / "strategy_grid_leaderboard.csv", index=False)
-
-    response = app.test_client().get("/research")
-
-    assert response.status_code == 200
-    page = response.get_data(as_text=True)
-    assert "MacroDirection" in page
-    assert "OldRemovedVariant" not in page
-    assert "RESEARCH" in page
-
-
-def test_research_predictions_table_keeps_fire_context_columns(tmp_path):
-    path = tmp_path / "strategy_grid_predictions.csv"
-    pd.DataFrame([{
-        "strategy_variant": "MacroDirection",
-        "strategy_type": "RESEARCH",
-        "signal_date": "2026-07-09",
-        "trade_date": "2026-07-10",
-        "predicted": "CALL",
-        "max_underlying_up": 0.015,
-        "max_underlying_down": 0.006,
-        "us_ret": 0.0123,
-        "europe_ret": -0.004,
-        "asia_ret": 0.0,
-        "actual_label": "CALL",
-        "quality_label": "CALL",
-    }]).to_csv(path, index=False)
-
-    table = research_predictions_table(path)
-
-    assert table.title == "Predictions"
-    assert 'id="research-predictions-table"' in table.html
-    assert "<th>signal_date</th>" not in table.html
-    assert table.html.index("<th>trade_date</th>") < table.html.index("<th>strategy_variant</th>")
-    assert table.html.index("<th>predicted</th>") < table.html.index("<th>actual_label</th>")
-    assert table.html.index("<th>max_underlying_down</th>") < table.html.index("<th>us_ret</th>")
-    assert "<th>strategy_family</th>" not in table.html
-    assert "<th>strategy_type</th>" in table.html
-    assert "<th>actual_label</th>" in table.html
-    assert "<th>quality_label</th>" in table.html
-    assert "<td>1.23%</td>" in table.html
-    assert "precision" not in table.html
 
 
 def test_production_row_exposes_prediction_strategy_only():
@@ -280,12 +164,12 @@ def test_strategy_definition_map_loads_canonical_definition(tmp_path, monkeypatc
     definitions = tmp_path / "strategy_definitions.csv"
     definitions.write_text(
         "record_type,name,definition\n"
-        "variant,CustomResearch,Helpful hover definition.\n",
+        "variant,CustomStrategy,Helpful hover definition.\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(flask_app, "STRATEGY_DEFINITION_PATHS", (definitions,))
 
-    tooltip = load_strategy_definition_map()["CustomResearch"]
+    tooltip = load_strategy_definition_map()["CustomStrategy"]
     assert "Regime:" not in tooltip
     assert "Family:" not in tooltip
     assert "Helpful hover definition." in tooltip
@@ -300,13 +184,11 @@ def test_strategy_definition_map_includes_production_strategy_definitions():
     assert "rsi5" in tooltip
 
 
-def test_strategy_definition_map_marks_macro_direction_as_research():
+def test_strategy_definition_map_lists_only_production_strategies():
     definitions = load_strategy_definition_map()
 
-    tooltip = definitions["MacroDirection"]
-    assert "Family:" not in tooltip
-    assert "Type: RESEARCH" in tooltip
-    assert "macro_risk_off" in tooltip
+    assert "MacroDirection" not in definitions
+    assert not any("Type: RESEARCH" in tooltip for tooltip in definitions.values())
 
 
 def test_strategy_definition_map_excludes_strategy_level_global_guard_variants():
@@ -319,7 +201,7 @@ def test_dashboard_includes_global_strategy_definition_tooltip_map(tmp_path, mon
     definitions = tmp_path / "strategy_definitions.csv"
     definitions.write_text(
         "record_type,name,family,definition\n"
-            "variant,ExpansionVotes_Strong,ExampleFamily,Helpful hover definition.\n",
+            "variant,CustomStrategy,ExampleFamily,Helpful hover definition.\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(flask_app, "STRATEGY_DEFINITION_PATHS", (definitions,))
@@ -336,7 +218,7 @@ def test_dashboard_includes_global_strategy_definition_tooltip_map(tmp_path, mon
         )
 
     assert "Regime:" not in page
-    assert "ExpansionVotes_Strong" in page
+    assert "CustomStrategy" in page
     assert "predictionstrategy" in page
     assert "watchedstrategy" not in page
 

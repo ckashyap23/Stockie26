@@ -117,11 +117,11 @@ class PaperExecutionTests(unittest.TestCase):
         ):
             self.assertEqual(get_target_pct(), 0.05)
             self.assertEqual(get_probe_target_pct(), 0.05)
-            self.assertEqual(get_target_pct_for_strategy("DRIFT_PROBE_PUT"), 0.05)
-            self.assertEqual(get_target_pct_for_strategy("PullbackCall_TrendIntact"), 0.05)
+            self.assertEqual(get_target_pct_for_strategy("ReversalPut"), 0.05)
+            self.assertEqual(get_target_pct_for_strategy("TrendPullbackCall"), 0.05)
             self.assertEqual(get_sl_pct(), 0.05)
             self.assertEqual(get_sl_pct_probe(), 0.05)
-            self.assertEqual(get_sl_pct_for_strategy("DRIFT_PROBE_PUT"), 0.05)
+            self.assertEqual(get_sl_pct_for_strategy("ReversalPut"), 0.05)
 
     def test_normalize_pct_accepts_decimal_and_whole_percent(self) -> None:
         self.assertEqual(normalize_pct(0.05), 0.05)

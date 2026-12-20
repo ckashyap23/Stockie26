@@ -9,7 +9,6 @@ import json as _json_mod
 from pathlib import Path
 import re
 import threading
-import uuid
 from typing import Any
 
 import pandas as pd
@@ -23,24 +22,8 @@ load_environment()
 NIFTY_SYMBOL = "NIFTY"
 MODEL_VERSION = "cascade_v1"
 BASE_OUTPUT_DIR = service_output_dir() / "backtest" / NIFTY_SYMBOL
-RESEARCH_OUTPUT_DIR = BASE_OUTPUT_DIR / "vectorbt_research"
 PRODUCTION_OUTPUT_DIR = BASE_OUTPUT_DIR / "production"
 TRADES_OUTPUT_DIR = BASE_OUTPUT_DIR / "vectorbt"
-RESEARCH_BACKTEST_START = date(2024, 1, 1)
-RESEARCH_PREDICTION_DEFAULT_START = date(2026, 1, 1)
-RESEARCH_DEFAULT_END = date.today()
-STRATEGY_TYPE_TOOLTIPS = {
-    "SIGNAL": "Production strategy: can directly generate predictions.",
-    "RESEARCH": (
-        "Research-grid only: excluded from production trading and paper-trading predictions."
-    ),
-}
-RESEARCH_OUTPUT_FILES = {
-    "summary": "strategy_grid_summary.txt",
-    "leaderboard": "strategy_grid_leaderboard.csv",
-    "predictions": "strategy_grid_predictions.csv",
-    "definitions": "strategy_grid_definitions.csv",
-}
 # ---------------------------------------------------------------------------
 # Column-header tooltips for the Daily Prediction & Option Selection table
 # Keys match the lowercase dict keys returned by format_signal_row().
@@ -105,7 +88,6 @@ MISS_ANALYSIS_FILES = {
 }
 STRATEGY_DEFINITION_PATHS = (
     service_output_dir() / "definitions" / "strategy_definitions.csv",
-    RESEARCH_OUTPUT_DIR / "strategy_grid_definitions.csv",
 )
 
 UI_HIDDEN_PREDICTION_AUDIT_COLUMNS = {
@@ -130,11 +112,6 @@ def disable_html_cache(response):
         response.headers["Expires"] = "0"
     return response
 
-# ── async research job registry ─────────────────────────────────────────────
-# Keyed by job_id (uuid str). States: "running" | "done" | "failed".
-_RESEARCH_JOBS: dict[str, dict] = {}
-_RESEARCH_JOBS_LOCK = threading.Lock()
-
 # ── production recompute job (singleton) ─────────────────────────────────────
 _RECOMPUTE_JOB: dict = {"state": "idle", "message": "", "error": "", "started_at": ""}
 _RECOMPUTE_LOCK = threading.Lock()
@@ -153,7 +130,7 @@ class PageTable:
 
 @app.get("/")
 def index():
-    return redirect(url_for("research"))
+    return redirect(url_for("production"))
 
 
 @app.get("/health")
@@ -273,73 +250,16 @@ def production_miss_analysis_file(report: str):
     return send_file(path.resolve(), as_attachment=True, download_name=path.name)
 
 
-@app.get("/research/output/<name>")
-def research_output_file(name: str):
-    filename = RESEARCH_OUTPUT_FILES.get(name)
-    if not filename:
-        abort(404)
-    path = RESEARCH_OUTPUT_DIR / filename
-    if not path.exists():
-        abort(404)
-    return send_file(path.resolve(), as_attachment=False)
-
-
-@app.route("/research/run", methods=["POST"])
-def research_run():
-    """Start research grid as a background job. Returns {job_id} JSON."""
-    try:
-        from technical_analysis_service.backtest.vectorbt_research.strategy_grid import run_strategy_grid
-
-        start = RESEARCH_BACKTEST_START
-        end = RESEARCH_DEFAULT_END
-
-        job_id = str(uuid.uuid4())
-        with _RESEARCH_JOBS_LOCK:
-            _RESEARCH_JOBS[job_id] = {"state": "running", "message": "", "error": "",
-                                       "started_at": datetime.now().isoformat()}
-
-        def _run():
-            try:
-                paths = run_strategy_grid(
-                    start=start, end=end,
-                    output_dir=RESEARCH_OUTPUT_DIR,
-                )
-                msg = "Research grid completed. Outputs: " + ", ".join(paths.keys())
-                with _RESEARCH_JOBS_LOCK:
-                    _RESEARCH_JOBS[job_id].update({"state": "done", "message": msg})
-            except Exception as exc:
-                with _RESEARCH_JOBS_LOCK:
-                    _RESEARCH_JOBS[job_id].update({"state": "failed", "error": str(exc)})
-
-        threading.Thread(target=_run, daemon=True).start()
-        return jsonify({"job_id": job_id})
-    except Exception as exc:
-        return jsonify({"error": str(exc)}), 500
-
-
-@app.get("/research/status/<job_id>")
-def research_status(job_id: str):
-    """Poll job state. Returns {state, message, error, started_at}."""
-    with _RESEARCH_JOBS_LOCK:
-        job = _RESEARCH_JOBS.get(job_id)
-    if job is None:
-        return jsonify({"state": "unknown"}), 404
-    return jsonify(job)
-
-
 def load_strategy_definition_map() -> dict[str, str]:
     """Load strategy variant definitions for UI hover tooltips."""
     definitions: dict[str, str] = {}
     try:
-        from technical_analysis_service.backtest.vectorbt_research.strategy_grid import DEFAULT_VARIANTS
         from technical_analysis_service.analysis.strategy_registry import get_strategy_registry
 
         registry = get_strategy_registry()
-        current_research_variants = {variant.name for variant in DEFAULT_VARIANTS}
         current_variants = set(registry.variants)
     except Exception:
         registry = None
-        current_research_variants = set()
         current_variants = set()
 
     def _guard_note(name: str, direction: str) -> str:
@@ -404,14 +324,6 @@ def load_strategy_definition_map() -> dict[str, str]:
             name = str(row.get(name_col) or "").strip()
             if not name or name.lower() == "nan":
                 continue
-            # Generated research definition artifacts may lag behind the code.
-            # Only keep their rows when the variant still exists today.
-            if (
-                current_research_variants
-                and path == RESEARCH_OUTPUT_DIR / "strategy_grid_definitions.csv"
-                and name not in current_research_variants
-            ):
-                continue
             definition = str(row.get("definition") or "").strip() if "definition" in defs_df.columns else ""
             if not definition or definition.lower() == "nan":
                 other_cols = [c for c in defs_df.columns if c != name_col]
@@ -424,276 +336,6 @@ def load_strategy_definition_map() -> dict[str, str]:
             if definition:
                 definitions[name] = _tooltip_for(name, definition)
     return definitions
-
-
-@app.route("/research", methods=["GET", "POST"])
-def research():
-    # POST is kept for non-JS fallback but simply redirects — JS path uses /research/run
-    message = request.args.get("message", "")
-    error = request.args.get("error", "")
-    prediction_start = parse_date(request.args.get("start")) or RESEARCH_PREDICTION_DEFAULT_START
-    prediction_end = parse_date(request.args.get("end")) or RESEARCH_DEFAULT_END
-
-    leaderboard_path = RESEARCH_OUTPUT_DIR / "strategy_grid_leaderboard.csv"
-
-    if leaderboard_path.exists():
-        try:
-            lb_df = pd.read_csv(leaderboard_path).head(200)
-            from technical_analysis_service.analysis.strategy_registry import get_strategy_registry
-
-            registry = get_strategy_registry()
-            lb_df = _filter_current_research_variants(lb_df)
-
-            # Always overlay canonical metadata so stale generated CSVs cannot
-            # display removed variants or old production/research tags.
-            def _meta_value(value: object, attr: str, default: str) -> str:
-                try:
-                    return getattr(registry.get_meta(str(value)), attr)
-                except KeyError:
-                    return default
-
-            if "fires" not in lb_df.columns and {"call_fires", "put_fires"}.issubset(lb_df.columns):
-                lb_df["fires"] = (
-                    pd.to_numeric(lb_df["call_fires"], errors="coerce").fillna(0)
-                    + pd.to_numeric(lb_df["put_fires"], errors="coerce").fillna(0)
-                ).astype(int)
-
-            if "intent_F1" in lb_df.columns:
-                lb_df["_score_sort"] = pd.to_numeric(lb_df["intent_F1"], errors="coerce").fillna(-1)
-            else:
-                lb_df["_score_sort"] = pd.to_numeric(lb_df.get("actualTradeLabel_F1"), errors="coerce").fillna(-1)
-            lb_df = lb_df.sort_values("_score_sort", ascending=False).drop(columns=["_score_sort"])
-
-            _LB_DISPLAY_COLS = [
-                "strategy_variant",
-                "side",
-                "opportunities",
-                "fires",
-                "actualTradeLabel_precision",
-                "actualTradeLabel_recall",
-                "actualTradeLabel_F1",
-                "qualityBased_F1",
-            ]
-            lb_df = lb_df[[c for c in _LB_DISPLAY_COLS if c in lb_df.columns]]
-            lb_df = lb_df.rename(columns={
-                "strategy_variant": "Strategy Name",
-                "opportunities": "Opportunities",
-                "fires": "Fires",
-                "actualTradeLabel_precision": "Precision",
-                "actualTradeLabel_recall": "Recall",
-                "actualTradeLabel_F1": "F1",
-                "qualityBased_F1": "Quality F1",
-            })
-
-            lb_html = lb_df.to_html(index=False, classes="data-table sortable-table", border=0, escape=True)
-            for strategy_type, description in STRATEGY_TYPE_TOOLTIPS.items():
-                lb_html = lb_html.replace(
-                    f"<td>{strategy_type}</td>",
-                    f'<td title="{html.escape(description, quote=True)}">{strategy_type}</td>',
-                )
-            lb_html = lb_html.replace(
-                'class="dataframe data-table sortable-table"',
-                'id="leaderboard-table" class="dataframe data-table sortable-table"',
-                1,
-            )
-            leaderboard = PageTable(
-                "Leaderboard", leaderboard_path, lb_html, len(lb_df),
-            )
-        except Exception as exc:
-            leaderboard = PageTable("Leaderboard", leaderboard_path, "", 0,
-                                    empty_message=f"Could not read CSV: {exc}")
-    else:
-        leaderboard = PageTable("Leaderboard", leaderboard_path, "", 0)
-    predictions = research_predictions_table(
-        RESEARCH_OUTPUT_DIR / "strategy_grid_predictions.csv",
-        start=prediction_start,
-        end=prediction_end,
-    )
-    if not message and not error:
-        message = research_output_message(RESEARCH_OUTPUT_DIR)
-
-    return render_dashboard(
-        active="research",
-        message=message,
-        error=error,
-        title="Research Backtest",
-        subtitle="Evaluate research strategy predictions against actual NIFTY movements.",
-        controls=research_controls(),
-        tables=[leaderboard, predictions],
-        summary=build_research_capture_summary(RESEARCH_BACKTEST_START, RESEARCH_DEFAULT_END),
-        summary_title="Summary",
-    )
-
-
-def research_output_message(output_dir: Path) -> str:
-    files = [
-        output_dir / "strategy_grid_leaderboard.csv",
-        output_dir / "strategy_grid_predictions.csv",
-        output_dir / "strategy_grid_definitions.csv",
-        output_dir / "strategy_grid_summary.txt",
-    ]
-    existing = [path for path in files if path.exists()]
-    if not existing:
-        return ""
-    latest = max(path.stat().st_mtime for path in existing)
-    refreshed_at = datetime.fromtimestamp(latest).strftime("%Y-%m-%d %H:%M:%S")
-    return f"Showing existing research outputs from {output_dir} refreshed at {refreshed_at}."
-
-
-def research_predictions_table(
-    path: Path,
-    limit: int | None = None,
-    start: date | None = None,
-    end: date | None = None,
-) -> PageTable:
-    if not path.exists():
-        return PageTable(title="Predictions", path=path, html="", rows=0)
-    try:
-        df = pd.read_csv(path)
-    except Exception as exc:
-        return PageTable(
-            title="Predictions",
-            path=path,
-            html="",
-            rows=0,
-            empty_message=f"Could not read CSV: {exc}",
-        )
-    if df.empty:
-        return PageTable(title="Predictions", path=path, html="", rows=0)
-    signal_dates = pd.to_datetime(df["signal_date"], errors="coerce").dt.date
-    if start is not None:
-        df = df[signal_dates >= start]
-        signal_dates = signal_dates.loc[df.index]
-    if end is not None:
-        df = df[signal_dates <= end]
-
-    display_cols = [
-        "trade_date",
-        "strategy_variant",
-        "strategy_type",
-        "predicted",
-        "actual_label",
-        "quality_label",
-        "max_underlying_up",
-        "max_underlying_down",
-        "us_ret",
-        "europe_ret",
-        "asia_ret",
-    ]
-    display = _add_research_strategy_metadata(df)
-    display = _filter_current_research_variants(display)
-    if display.empty:
-        return PageTable(title="Predictions", path=path, html="", rows=0)
-    display["_sort_signal_date"] = pd.to_datetime(display["signal_date"], errors="coerce")
-    display = display.sort_values(
-        ["_sort_signal_date", "strategy_variant"],
-        ascending=[False, True],
-    )
-    display = display[[c for c in display_cols if c in display.columns]].copy()
-    for col in (
-        "max_underlying_up",
-        "max_underlying_down",
-        "us_ret",
-        "europe_ret",
-        "asia_ret",
-    ):
-        if col in display.columns:
-            numeric = pd.to_numeric(display[col], errors="coerce")
-            display[col] = numeric.map(lambda value: f"{value:.2%}" if pd.notna(value) else "")
-
-    visible = display.head(limit) if limit is not None else display
-    html_str = visible.to_html(
-        index=False,
-        classes="data-table sortable-table",
-        border=0,
-        escape=True,
-    )
-    html_str = html_str.replace(
-        'class="dataframe data-table sortable-table"',
-        'id="research-predictions-table" class="dataframe data-table sortable-table"',
-        1,
-    )
-    return PageTable(
-        title="Predictions",
-        path=path,
-        html=html_str,
-        rows=len(display),
-    )
-
-
-def research_artifact_table(
-    title: str,
-    path: Path,
-    *,
-    table_id: str,
-    limit: int | None = None,
-) -> PageTable:
-    if not path.exists():
-        return PageTable(title=title, path=path, html="", rows=0)
-    try:
-        df = pd.read_csv(path)
-    except Exception as exc:
-        return PageTable(title=title, path=path, html="", rows=0, empty_message=f"Could not read CSV: {exc}")
-    if df.empty:
-        return PageTable(title=title, path=path, html="", rows=0)
-
-    display = _add_research_strategy_metadata(df)
-    display = _filter_current_research_variants(display)
-    if display.empty:
-        return PageTable(title=title, path=path, html="", rows=0)
-    for col in ("signal_date", "trade_date", "replay_trade_date", "entry_time", "exit_time", "snapshot_time"):
-        if col in display.columns:
-            display[col] = display[col].astype(str)
-    visible = display.head(limit) if limit is not None else display
-    html_str = visible.to_html(
-        index=False,
-        classes="data-table sortable-table",
-        border=0,
-        escape=True,
-    )
-    html_str = html_str.replace(
-        'class="dataframe data-table sortable-table"',
-        f'id="{table_id}" class="dataframe data-table sortable-table"',
-        1,
-    )
-    return PageTable(title=title, path=path, html=html_str, rows=len(display))
-
-
-def _add_research_strategy_metadata(df: pd.DataFrame) -> pd.DataFrame:
-    if "strategy_variant" not in df.columns:
-        return df.copy()
-
-    from technical_analysis_service.analysis.strategy_registry import get_strategy_registry
-
-    registry = get_strategy_registry()
-    out = df.copy()
-
-    def _meta_value(value: object, attr: str, default: str) -> str:
-        try:
-            return getattr(registry.get_meta(str(value)), attr)
-        except KeyError:
-            return default
-
-    type_values = out["strategy_variant"].map(lambda value: _meta_value(value, "strategy_type", "UNKNOWN"))
-    out = out.drop(columns=["strategy_family"], errors="ignore")
-    if "strategy_type" not in out.columns:
-        out.insert(min(1, len(out.columns)), "strategy_type", type_values)
-    else:
-        out["strategy_type"] = type_values
-    return out
-
-
-def _filter_current_research_variants(df: pd.DataFrame) -> pd.DataFrame:
-    if "strategy_variant" not in df.columns:
-        return df.copy()
-    try:
-        from technical_analysis_service.backtest.vectorbt_research.strategy_grid import DEFAULT_VARIANTS
-        current_variants = {variant.name for variant in DEFAULT_VARIANTS}
-    except Exception:
-        current_variants = set()
-    if not current_variants:
-        return df.copy()
-    return df[df["strategy_variant"].astype(str).isin(current_variants)].copy()
 
 
 PRODUCTION_DISPLAY_START = date(2026, 1, 1)
@@ -872,137 +514,6 @@ def build_production_roster_table() -> PageTable:
             rows=0,
             empty_message=f"Could not build roster table: {exc}",
         )
-
-def build_research_roster_table() -> PageTable:
-    """Build a research strategy summary table for all active research variants."""
-    try:
-        from technical_analysis_service.backtest.vectorbt_research.strategy_grid import DEFAULT_VARIANTS
-        from technical_analysis_service.analysis.cascade.constants import CALL, PUT
-        from technical_analysis_service.analysis.cascade.dataset import build_base, scoring_frame, _call_ok, _put_ok
-        from technical_analysis_service.analysis.prediction.signal_strength import (
-            add_raw_direction,
-            quality_label_metrics,
-            summarize_signal_quality,
-        )
-        from technical_analysis_service.analysis.strategy_registry import get_strategy_registry
-
-        registry = get_strategy_registry()
-        resolved = add_raw_direction(build_base())
-        resolved = resolved[resolved["next_open"].notna()].reset_index(drop=True)
-        elig_df = scoring_frame(resolved)
-
-        call_ok = _call_ok(elig_df)
-        put_ok = _put_ok(elig_df)
-        n_call_opps = int(call_ok.sum())
-        n_put_opps = int(put_ok.sum())
-
-        rows: list[dict[str, Any]] = []
-        for variant in DEFAULT_VARIANTS:
-            signal = variant.signal_fn(resolved).reindex(elig_df.index)
-            meta = registry.get_meta(variant.name)
-
-            fired_call = signal == CALL
-            fired_put = signal == PUT
-            n_call = int(fired_call.sum())
-            n_put = int(fired_put.sum())
-
-            if n_call > 0:
-                correct_call = int((fired_call & call_ok).sum())
-                call_precision = correct_call / n_call
-                call_recall = correct_call / n_call_opps if n_call_opps else float("nan")
-                call_f1 = (
-                    2 * call_precision * call_recall / (call_precision + call_recall)
-                    if call_recall == call_recall and (call_precision + call_recall) > 0
-                    else float("nan")
-                )
-                call_quality = summarize_signal_quality(
-                    signal.where(signal == CALL, "NO_POSITION"),
-                    elig_df,
-                )
-                call_quality_label = quality_label_metrics(
-                    signal,
-                    elig_df["actual_quality_label"],
-                    side=CALL,
-                )
-                rows.append({
-                    "strategy": variant.name,
-                    "side": "CALL",
-                    "fires": n_call,
-                    "precision": f"{call_precision:.3f}",
-                    "recall": f"{call_recall:.3f}" if call_recall == call_recall else "n/a",
-                    "F1": f"{call_f1:.3f}" if call_f1 == call_f1 else "n/a",
-                    "qualityBased_precision": _fmt_optional_metric(call_quality_label["qualityBased_precision"]),
-                    "qualityBased_recall": _fmt_optional_metric(call_quality_label["qualityBased_recall"]),
-                    "qualityBased_F1": _fmt_optional_metric(call_quality_label["qualityBased_F1"]),
-                    **call_quality,
-                })
-
-            if n_put > 0:
-                correct_put = int((fired_put & put_ok).sum())
-                put_precision = correct_put / n_put
-                put_recall = correct_put / n_put_opps if n_put_opps else float("nan")
-                put_f1 = (
-                    2 * put_precision * put_recall / (put_precision + put_recall)
-                    if put_recall == put_recall and (put_precision + put_recall) > 0
-                    else float("nan")
-                )
-                put_quality = summarize_signal_quality(
-                    signal.where(signal == PUT, "NO_POSITION"),
-                    elig_df,
-                )
-                put_quality_label = quality_label_metrics(
-                    signal,
-                    elig_df["actual_quality_label"],
-                    side=PUT,
-                )
-                rows.append({
-                    "strategy": variant.name,
-                    "side": "PUT",
-                    "fires": n_put,
-                    "precision": f"{put_precision:.3f}",
-                    "recall": f"{put_recall:.3f}" if put_recall == put_recall else "n/a",
-                    "F1": f"{put_f1:.3f}" if put_f1 == put_f1 else "n/a",
-                    "qualityBased_precision": _fmt_optional_metric(put_quality_label["qualityBased_precision"]),
-                    "qualityBased_recall": _fmt_optional_metric(put_quality_label["qualityBased_recall"]),
-                    "qualityBased_F1": _fmt_optional_metric(put_quality_label["qualityBased_F1"]),
-                    **put_quality,
-                })
-
-        df = pd.DataFrame(rows, columns=[
-            "strategy", "side", "fires", "precision", "recall", "F1",
-            "qualityBased_precision", "qualityBased_recall", "qualityBased_F1",
-            "quality_scored_fires", "mean_signal_quality", "median_signal_quality",
-            "positive_quality_rate_pct",
-        ])
-        if not df.empty:
-            df = df.iloc[
-                sorted(
-                    range(len(df)),
-                    key=lambda i: -float(df.iloc[i]["F1"]) if df.iloc[i]["F1"] not in ("n/a", "") else -1.0,
-                )
-            ]
-        unique_strategies = int(df["strategy"].nunique()) if not df.empty else 0
-
-        display_df = df.drop(columns=[
-            "quality_scored_fires", "mean_signal_quality", "median_signal_quality", "positive_quality_rate_pct",
-        ], errors="ignore")
-        html_str = display_df.to_html(index=False, classes="data-table sortable-table", border=0, escape=True)
-        return PageTable(
-            title=(f"Research Strategies — {unique_strategies} active variants, "
-                   f"{len(display_df)} strategy-side rows"),
-            path=None,
-            html=html_str,
-            rows=len(display_df),
-        )
-    except Exception as exc:
-        return PageTable(
-            title="Research Strategies",
-            path=None,
-            html="",
-            rows=0,
-            empty_message=f"Could not build research strategy summary: {exc}",
-        )
-
 
 @app.post("/production/recompute")
 def production_recompute():
@@ -1220,106 +731,6 @@ def build_prediction_accuracy_summary() -> str:
     lines.append("Caveat: in-sample is fit on the same history it grades (optimistic).")
     lines.append("Walk-forward is the operationally relevant read.")
     return "\n".join(str(x) for x in lines)
-
-
-def build_research_capture_summary(start: date | None = None, end: date | None = None) -> str:
-    """Combined capture/miss summary across all active research variants."""
-    try:
-        from technical_analysis_service.backtest.vectorbt_research.strategy_grid import DEFAULT_VARIANTS
-        from technical_analysis_service.analysis.cascade.constants import CALL, PUT
-        from technical_analysis_service.analysis.cascade.dataset import build_base, _call_ok, _put_ok
-        from technical_analysis_service.analysis.prediction.signal_strength import add_raw_direction
-    except Exception as exc:
-        return f"(research summary unavailable: {exc})"
-
-    try:
-        frame = add_raw_direction(build_base())
-    except Exception as exc:
-        return f"(research summary unavailable: {exc})"
-
-    graded = frame[
-        frame["actual_trade_label"].notna()
-        & frame["next_open"].notna()
-    ].reset_index(drop=True)
-    if "signal_date" in graded.columns:
-        signal_dates = pd.to_datetime(graded["signal_date"], errors="coerce")
-        if start is not None:
-            graded = graded.loc[signal_dates >= pd.Timestamp(start)].copy()
-            signal_dates = pd.to_datetime(graded["signal_date"], errors="coerce")
-        if end is not None:
-            graded = graded.loc[signal_dates <= pd.Timestamp(end)].copy()
-        graded = graded.reset_index(drop=True)
-    if graded.empty:
-        return "(no graded research rows available)"
-
-    call_ok = _call_ok(graded)
-    put_ok = _put_ok(graded)
-
-    any_call_fire = pd.Series(False, index=graded.index)
-    any_put_fire = pd.Series(False, index=graded.index)
-    for variant in DEFAULT_VARIANTS:
-        sig = variant.signal_fn(graded).reindex(graded.index)
-        any_call_fire = any_call_fire | sig.eq(CALL)
-        any_put_fire = any_put_fire | sig.eq(PUT)
-
-    call_opps = int(call_ok.sum())
-    put_opps = int(put_ok.sum())
-    move_opps = int((call_ok | put_ok).sum())
-    call_fires = int(any_call_fire.sum())
-    put_fires = int(any_put_fire.sum())
-    both_side_fires = int((any_call_fire & any_put_fire).sum())
-
-    call_captured = int((call_ok & any_call_fire).sum())
-    put_captured = int((put_ok & any_put_fire).sum())
-    call_missed = call_opps - call_captured
-    put_missed = put_opps - put_captured
-
-    call_precision = (call_captured / call_fires) if call_fires else None
-    put_precision = (put_captured / put_fires) if put_fires else None
-    call_recall = (call_captured / call_opps) if call_opps else None
-    put_recall = (put_captured / put_opps) if put_opps else None
-
-    directional_capture = (call_ok & any_call_fire) | (put_ok & any_put_fire)
-    captured_move_days = int(directional_capture.sum())
-    missed_move_days = move_opps - captured_move_days
-    overall_recall = (captured_move_days / move_opps) if move_opps else None
-
-    def _fmt(v: float | None) -> str:
-        return f"{v:.3f}" if v is not None else "n/a"
-
-    start_date = str(graded["signal_date"].iloc[0]) if "signal_date" in graded.columns else "n/a"
-    end_date = str(graded["signal_date"].iloc[-1]) if "signal_date" in graded.columns else "n/a"
-
-    lines = [
-        f"graded rows: {len(graded)}   date range: {start_date} .. {end_date}",
-        "",
-        "Research strategies combined (all active variants)",
-        "=" * 62,
-        f"active variants        : {len(DEFAULT_VARIANTS)}",
-        f"move-day opportunities : {move_opps} (CALL-side {call_opps}, PUT-side {put_opps})",
-        f"any-side fires         : CALL {call_fires}, PUT {put_fires}, both-sides same-day {both_side_fires}",
-        "",
-        "CALL-side collective",
-        "-" * 62,
-        f"captured               : {call_captured}/{call_opps}",
-        f"missed                 : {call_missed}/{call_opps}",
-        f"precision              : {_fmt(call_precision)}",
-        f"recall                 : {_fmt(call_recall)}",
-        "",
-        "PUT-side collective",
-        "-" * 62,
-        f"captured               : {put_captured}/{put_opps}",
-        f"missed                 : {put_missed}/{put_opps}",
-        f"precision              : {_fmt(put_precision)}",
-        f"recall                 : {_fmt(put_recall)}",
-        "",
-        "Overall directional capture",
-        "-" * 62,
-        f"captured move-days     : {captured_move_days}/{move_opps}",
-        f"missed move-days       : {missed_move_days}/{move_opps}",
-        f"overall recall         : {_fmt(overall_recall)}",
-    ]
-    return "\n".join(lines)
 
 
 def build_drift_prediction_metrics(start: date, end: date) -> str:
@@ -2272,31 +1683,6 @@ def as_float(value: Any) -> float | None:
         return None
 
 
-def research_controls() -> str:
-    output_links = "".join(
-        f'<a class="file-link" href="{url_for("research_output_file", name=name)}" target="_blank">{label}</a>'
-        for name, label in [
-            ("summary", "Summary"),
-            ("leaderboard", "Leaderboard CSV"),
-            ("predictions", "Predictions CSV"),
-            ("definitions", "Definitions CSV"),
-        ]
-        if (RESEARCH_OUTPUT_DIR / RESEARCH_OUTPUT_FILES[name]).exists()
-    )
-    output_path = html.escape(str(RESEARCH_OUTPUT_DIR))
-    return f"""
-<form method="post" class="research-form">
-  <div class="run-btn-wrap">
-    <button type="button" id="research-run-btn" onclick="researchRunAsync(this)">Run Research Grid</button>
-  </div>
-</form>
-<div id="research-job-status" style="display:none;margin-top:0.75rem;padding:0.6rem 1rem;border-radius:6px;font-size:0.92rem;"></div>
-<div class="output-links">
-  <span>&#128190; {output_path}</span>
-  {output_links}
-</div>
-"""
-
 def production_controls(start: date, end: date, predicted_filter: str) -> str:
     opts = [
         ("", "All predictions"),
@@ -2512,39 +1898,6 @@ PAGE_TEMPLATE = r"""
       filter: none;
     }
     .btn-primary { font-size: 13px; white-space: nowrap; }
-    /* ── Research form grid ──────────────────────────────── */
-    .research-form {
-      display: grid;
-      grid-template-columns:
-        116px
-        116px
-        160px
-        160px
-        minmax(240px, 1fr)
-        150px;
-      gap: 12px;
-      align-items: end;
-    }
-    .research-form .run-btn-wrap {
-      align-self: end;
-      min-width: 0;
-    }
-    .research-form .run-btn-wrap button {
-      width: 100%;
-      min-height: 38px;
-      white-space: nowrap;
-    }
-    .research-form label { min-width: 0; }
-    .research-form input,
-    .research-form select,
-    .research-form .multi-drop {
-      box-sizing: border-box;
-      min-width: 0;
-      width: 100%;
-    }
-    .research-form label:nth-child(5) {
-      min-width: 220px;
-    }
     /* ── Multi-select checkbox dropdown ─────────────────── */
     .multi-drop { position: relative; }
     .multi-drop-btn {
@@ -2875,16 +2228,6 @@ PAGE_TEMPLATE = r"""
       color: var(--muted);
       background: #fff;
     }
-    @media (max-width: 1500px) {
-      .research-form {
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-      }
-      .research-form label:nth-child(5),
-      .research-form .run-btn-wrap {
-        grid-column: span 2;
-        min-width: 0;
-      }
-    }
     @media (max-width: 900px) {
       header { padding: 18px 16px 0; }
       main { padding: 16px; }
@@ -2901,14 +2244,6 @@ PAGE_TEMPLATE = r"""
         border-left: 0;
         border-top: 1px solid var(--line);
       }
-      .research-form {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-      }
-      .research-form label:nth-child(5) {
-        grid-column: 1 / -1;
-        min-width: 0;
-      }
-      .research-form .run-btn-wrap { grid-column: 1 / -1; }
       .multi-drop-panel { min-width: 180px; }
       label, label.wide { min-width: 0; width: 100%; }
       button { width: 100%; }
@@ -2921,12 +2256,11 @@ PAGE_TEMPLATE = r"""
     <div class="topbar">
       <div>
         <h1>Stockie26 Dashboard</h1>
-        <p class="subtitle">Research backtests, production prediction review, and paper trade P&amp;L.</p>
+        <p class="subtitle">Production prediction review and paper trade P&amp;L.</p>
       </div>
       <div class="subtitle">Today: {{ today }}</div>
     </div>
     <nav>
-      <a class="{{ 'active' if active == 'research' else '' }}" href="/research">Research Backtest</a>
       <a class="{{ 'active' if active == 'production' else '' }}" href="/production">Production Backtest</a>
       <a class="{{ 'active' if active == 'trades' else '' }}" href="/trades">Trades</a>
     </nav>
@@ -3065,21 +2399,6 @@ PAGE_TEMPLATE = r"""
                 });
                 updateBtn(drop);
             });
-            // Validation: required dropdowns must have >= 1 selection (capture phase)
-            document.querySelectorAll('form.research-form').forEach(function (form) {
-                form.addEventListener('submit', function (e) {
-                    var drops = form.querySelectorAll('.multi-drop[data-required]');
-                    for (var i = 0; i < drops.length; i++) {
-                        if (drops[i].querySelectorAll('input[type="checkbox"]:checked').length === 0) {
-                            e.preventDefault();
-                            var lbl = drops[i].closest('label');
-                            alert('Please select at least one option for "' + (lbl ? lbl.childNodes[0].textContent.trim() : 'this field') + '".');
-                            drops[i].classList.add('open');
-                            return;
-                        }
-                    }
-                }, true);
-            });
         })();
         // ── Submit guard (disable buttons while running) ────────
         document.querySelectorAll('form').forEach(function (form) {
@@ -3092,72 +2411,6 @@ PAGE_TEMPLATE = r"""
                 });
             });
         });
-        // ── Research Grid async run ─────────────────────────────
-        function researchRunAsync(btn) {
-            var form = btn.closest('form');
-            // Validate required multi-drops first
-            var drops = form.querySelectorAll('.multi-drop[data-required]');
-            for (var i = 0; i < drops.length; i++) {
-                if (drops[i].querySelectorAll('input[type="checkbox"]:checked').length === 0) {
-                    var lbl = drops[i].closest('label');
-                    alert('Please select at least one option for "' + (lbl ? lbl.childNodes[0].textContent.trim() : 'this field') + '".');
-                    drops[i].classList.add('open');
-                    return;
-                }
-            }
-            var statusEl = document.getElementById('research-job-status');
-            btn.disabled = true;
-            btn.textContent = 'Starting\u2026';
-            statusEl.style.display = 'block';
-            statusEl.style.background = '#1e3a5f';
-            statusEl.style.color = '#90caf9';
-            statusEl.textContent = '\u23f3 Research grid is running in the background. You can navigate away safely.';
-            var data = new FormData(form);
-            fetch('/research/run', { method: 'POST', body: data })
-                .then(function (r) { return r.json(); })
-                .then(function (resp) {
-                    if (resp.error) {
-                        statusEl.style.background = '#3b1a1a';
-                        statusEl.style.color = '#f87171';
-                        statusEl.textContent = '\u274c ' + resp.error;
-                        btn.disabled = false;
-                        btn.textContent = 'Run Research Grid';
-                        return;
-                    }
-                    var jobId = resp.job_id;
-                    btn.textContent = 'Running\u2026';
-                    var poll = setInterval(function () {
-                        fetch('/research/status/' + jobId)
-                            .then(function (r) { return r.json(); })
-                            .then(function (job) {
-                                if (job.state === 'done') {
-                                    clearInterval(poll);
-                                    statusEl.style.background = '#14381f';
-                                    statusEl.style.color = '#86efac';
-                                    statusEl.textContent = '\u2705 ' + job.message + ' \u2014 refreshing\u2026';
-                                    btn.textContent = 'Run Research Grid';
-                                    btn.disabled = false;
-                                    setTimeout(function () { window.location.reload(); }, 800);
-                                } else if (job.state === 'failed') {
-                                    clearInterval(poll);
-                                    statusEl.style.background = '#3b1a1a';
-                                    statusEl.style.color = '#f87171';
-                                    statusEl.textContent = '\u274c Run failed: ' + job.error;
-                                    btn.disabled = false;
-                                    btn.textContent = 'Run Research Grid';
-                                }
-                            })
-                            .catch(function () { /* network hiccup — keep polling */ });
-                    }, 3000);
-                })
-                .catch(function (err) {
-                    statusEl.style.background = '#3b1a1a';
-                    statusEl.style.color = '#f87171';
-                    statusEl.textContent = '\u274c Network error: ' + err;
-                    btn.disabled = false;
-                    btn.textContent = 'Run Research Grid';
-                });
-        }
         // ── Production precision/recall miss analysis ──────────
         function analyzeMisses(btn) {
             var statusEl = document.getElementById('analyze-misses-status');
@@ -3366,107 +2619,6 @@ PAGE_TEMPLATE = r"""
                 });
             });
         });
-        // ── Research page filters ──────────────────────────────
-        (function () {
-            var startInput = document.querySelector('form.research-form input[name="start"]');
-            var endInput = document.querySelector('form.research-form input[name="end"]');
-            var tables = ['leaderboard-table', 'research-predictions-table', 'research-trades-table']
-                .map(function (id) { return document.getElementById(id); })
-                .filter(Boolean);
-            if (!tables.length) return;
-
-            function normalizedHeader(value) {
-                return value.trim().toLowerCase().replace(/[_ ]/g, '');
-            }
-            function selectedCheckboxValues(name) {
-                return Array.from(document.querySelectorAll('form.research-form input[name="' + name + '"]:checked'))
-                    .map(function (input) { return input.value; })
-                    .filter(function (value) { return value !== '__ALL__'; });
-            }
-            function normalizeNumeric(value) {
-                if (value === undefined || value === null) return '';
-                var text = String(value).trim();
-                if (!text || text.toLowerCase() === 'nan') return '';
-                if (text.toLowerCase() === 'none') return 'none';
-                var num = parseFloat(text);
-                if (isNaN(num)) return text.toLowerCase();
-                return String(Math.round(num * 1000000) / 1000000);
-            }
-            function cell(row, col) {
-                return col >= 0 && row.cells[col] ? row.cells[col].textContent.trim() : '';
-            }
-            var tableState = tables.map(function (tbl) {
-                var headers = Array.from(tbl.querySelectorAll('thead th'));
-                var cols = {};
-                headers.forEach(function (h, i) {
-                    var name = normalizedHeader(h.textContent);
-                    if (name === 'strategyvariant') cols.variant = i;
-                    if (name === 'strategytype') cols.type = i;
-                    if (name === 'signaldate') cols.signalDate = i;
-                    if (name === 'targetpct') cols.targetPct = i;
-                    if (name === 'stoplosspct') cols.stopLossPct = i;
-                });
-                var rows = Array.from(tbl.querySelectorAll('tbody tr'));
-                var availableTargets = new Set();
-                var availableStops = new Set();
-                rows.forEach(function (row) {
-                    if (cols.targetPct >= 0) {
-                        var t = normalizeNumeric(cell(row, cols.targetPct));
-                        if (t) availableTargets.add(t);
-                    }
-                    if (cols.stopLossPct >= 0) {
-                        var s = normalizeNumeric(cell(row, cols.stopLossPct));
-                        if (s) availableStops.add(s);
-                    }
-                });
-                return {
-                    tbl: tbl,
-                    rows: rows,
-                    count: tbl.closest('.table-card').querySelector('h3 .subtitle'),
-                    cols: cols,
-                    availableTargets: availableTargets,
-                    availableStops: availableStops
-                };
-            });
-            function applyResearchFilters() {
-                var selectedTargets = selectedCheckboxValues('target_pct').map(normalizeNumeric);
-                var selectedStops = selectedCheckboxValues('stop_loss_pct').map(normalizeNumeric);
-                var startDate = startInput ? startInput.value : '';
-                var endDate = endInput ? endInput.value : '';
-
-                tableState.forEach(function (state) {
-                    var visible = 0;
-                    var applyTargetFilter = selectedTargets.length && selectedTargets.some(function (value) {
-                        return state.availableTargets.has(value);
-                    });
-                    var applyStopFilter = selectedStops.length && selectedStops.some(function (value) {
-                        return state.availableStops.has(value);
-                    });
-                    state.rows.forEach(function (row) {
-                        var cols = state.cols;
-                        var signalDate = cell(row, cols.signalDate).slice(0, 10);
-                        var show = true;
-                        if (cols.signalDate >= 0 && startDate) show = show && signalDate >= startDate;
-                        if (cols.signalDate >= 0 && endDate) show = show && signalDate <= endDate;
-                        if (cols.targetPct >= 0 && applyTargetFilter) {
-                            show = show && selectedTargets.indexOf(normalizeNumeric(cell(row, cols.targetPct))) >= 0;
-                        }
-                        if (cols.stopLossPct >= 0 && applyStopFilter) {
-                            show = show && selectedStops.indexOf(normalizeNumeric(cell(row, cols.stopLossPct))) >= 0;
-                        }
-                        row.style.display = show ? '' : 'none';
-                        if (show) visible += 1;
-                    });
-                    if (state.count) {
-                        state.count.textContent = '(' + visible + ' of ' + state.rows.length + ' rows)';
-                    }
-                });
-            }
-            document.querySelectorAll('form.research-form input, form.research-form select').forEach(function (input) {
-                input.addEventListener('change', applyResearchFilters);
-            });
-            applyResearchFilters();
-        })();
         // ── Strategy definition tooltips ───────────────────────
         (function () {
             var defs = window._STRATEGY_DEFS || {};

@@ -211,23 +211,6 @@ def _fmt_float(value: float, fmt: str = ".2f", fallback: str = "n/a") -> str:
 
 def _why_predicted(row: pd.Series) -> str:
     strategy = str(row.get("primary_strategy") or "")
-    if "PullbackCall" in strategy:
-        rp10 = _safe_float(row, "signal_feature_range_position_10d", "range_position_10d")
-        room = _safe_float(row, "signal_feature_resistance_distance_10d", "resistance_distance_10d")
-        return f"Pullback CALL fired; range_position_10d={_fmt_float(rp10, '.3f')}, resistance_room={_fmt_float(room, '.3f')}."
-    if "DeclineContinuationPut" in strategy:
-        ret3 = _safe_float(row, "signal_feature_ret_3d", "ret_3d")
-        ma5 = _safe_float(row, "signal_feature_ma5d_slope", "ma5d_slope")
-        return f"Decline continuation PUT fired; ret_3d={_fmt_float(ret3, '.4f')}, ma5d_slope={_fmt_float(ma5, '.4f')}."
-    if "BreakdownPut" in strategy:
-        bb_width = _safe_float(row, "signal_feature_bb_width", "bb_width")
-        return f"Breakdown PUT fired; BB width={_fmt_float(100 * bb_width)}%."
-    if "RsiReversion" in strategy:
-        rsi14 = _safe_float(row, "signal_feature_rsi14", "rsi14")
-        return f"RSI reversion fired; RSI14={_fmt_float(rsi14)}."
-    if "DRIFT_PROBE_PUT" in strategy:
-        drift = _safe_float(row, "signal_feature_nifty_drift_pct", "nifty_drift_pct")
-        return f"DRIFT_PROBE_PUT fired; nifty_drift_pct={_fmt_float(100 * drift)}%."
     return f"Production strategy fired: {strategy or 'unknown'}."
 
 

@@ -46,7 +46,7 @@ def test_precision_miss_output_expands_context_window_and_limits_columns(tmp_pat
     predictions.loc[2, "final_prediction"] = "CALL"
     predictions.loc[2, "effective_prediction"] = "CALL"
     predictions.loc[2, "actual_trade_label"] = "PUT"
-    predictions.loc[2, "primary_strategy"] = "PullbackCall_TrendIntact"
+    predictions.loc[2, "primary_strategy"] = "ReversalCall"
 
     monkeypatch.setattr(misses, "_predictions_from_db", lambda input_path, symbol: predictions)
     monkeypatch.setattr(misses, "_feature_rows", _features)
@@ -83,7 +83,7 @@ def test_precision_miss_output_expands_context_window_and_limits_columns(tmp_pat
     ]
     miss_row = result[result["signal_date"].eq(str(predictions.loc[2, "signal_date"]))].iloc[0]
     assert miss_row["why_missed_category"] == "WRONG_WAY_REVERSAL"
-    assert "Pullback CALL fired" in miss_row["why_predicted"]
+    assert miss_row["why_predicted"] == "Production strategy fired: ReversalCall."
     assert result.loc[0, "why_missed"] != result.loc[0, "why_missed"]
 
 

@@ -7,7 +7,6 @@ load_environment()
 # Hardcoded production thresholds (no longer sourced from .env)
 VIX_QUIET_MAX = 14.0
 BB_WIDTH_MIN = 0.040
-DRIFT_PROBE_MIN_PCT = 0.004
 GAP_GUARD_PCT = 0.003
 
 
@@ -238,22 +237,6 @@ def get_paper_capital_per_trade_pct() -> float:
     if not 0 < value <= 1:
         raise ValueError("PAPER_CAPITAL_PER_TRADE_PCT must be between 0 and 1")
     return value
-
-
-def get_drift_probe_min_pct() -> float:
-    """Minimum |nifty_drift_pct| required to fire a NO_POSITION drift probe."""
-    return DRIFT_PROBE_MIN_PCT
-
-
-def get_drift_probe_half_min_pct() -> float:
-    """Minimum |nifty_drift_pct| required when the probe would fire at HALF_SIZE
-    (i.e. gap does not align with drift).  A higher floor here filters low-conviction
-    probes where drift is weak AND gap is contradicting.
-    Set DRIFT_PROBE_HALF_MIN_PCT in .env.  Default: 0.002 (0.20%).
-    Must be >= DRIFT_PROBE_MIN_PCT; if set lower it is clamped to that value.
-    """
-    val = _pct_env("DRIFT_PROBE_HALF_MIN_PCT", 0.002)
-    return max(val, get_drift_probe_min_pct())
 
 
 def get_gap_guard_pct() -> float:

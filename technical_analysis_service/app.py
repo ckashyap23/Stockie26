@@ -1,4 +1,4 @@
-"""HTTP boundary for research, production and paper-trading workflows."""
+"""HTTP boundary for production and paper-trading workflows."""
 from __future__ import annotations
 
 from dataclasses import asdict
@@ -18,7 +18,7 @@ def _truthy(value: str | None) -> bool:
 
 
 def create_app(*, job_store: JobStore | None = None):
-    # Retain existing Research / Production / Trades views in the service.
+    # Retain existing Production / Trades views in the service.
     from . import dashboard
     app = Flask(__name__)
     for rule in dashboard.app.url_map.iter_rules():

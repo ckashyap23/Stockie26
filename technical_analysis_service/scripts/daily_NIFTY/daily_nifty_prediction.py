@@ -12,9 +12,7 @@ What it does
   1. Runs the shared precision cascade via
      technical_analysis_service.analysis.cascade.pipeline.generate_prediction_csv, which drives
      the shared cascade engine (src/technical_analysis/cascade) with the PROMOTED
-     strategy roster â€” the same engine the research harness
-     (backtest/vectorbt_research/strategy_grid.py) drives with the full roster, so the
-     engine never drifts between research and production. This writes:
+     strategy roster. This writes:
        - output/backtest/NIFTY/production/NIFTY_prediction.csv
        - output/backtest/NIFTY/production/NIFTY_prediction_summary.txt
      The latest unresolved day (n+1) is predicted; its actual_trade_label stays

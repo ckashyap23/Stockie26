@@ -2,7 +2,7 @@ import pandas as pd
 import pytest
 
 from technical_analysis_service.analysis.cascade.streak_continuation import (
-    streak_continuation_details, research_conflict_signals)
+    streak_continuation_details, exhaustion_conflict_signals)
 from technical_analysis_service.analysis.strategy_registry import get_strategy_registry
 
 
@@ -91,8 +91,8 @@ def test_ungraded_gap_does_not_count_as_a_recall_miss():
 
 def test_conflict_overlay_preserves_original_series_and_only_suppresses_confirmed_calls():
     call=pd.Series(['CALL','NO_POSITION',pd.NA]); put=pd.Series(['PUT']*3)
-    out=research_conflict_signals(call,put)
-    assert out.exhaustion_put_research_overlay.tolist()==['NO_POSITION','PUT','PUT']
+    out=exhaustion_conflict_signals(call,put)
+    assert out.exhaustion_put_suppressed.tolist()==['NO_POSITION','PUT','PUT']
     assert put.tolist()==['PUT']*3
     assert get_strategy_registry().get_meta('StreakContinuationCall').strategy_type=='SIGNAL'
     assert get_strategy_registry().get_meta('StreakContinuationCall').can_hard_trade

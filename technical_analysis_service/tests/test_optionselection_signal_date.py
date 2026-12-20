@@ -11,7 +11,7 @@ def _prediction() -> dict:
         "signal_date": "2026-07-01",
         "next_trade_date": "2026-07-02",
         "final_prediction": "CALL",
-        "primary_strategy": "PullbackCall_TrendIntact",
+        "primary_strategy": "TrendPullbackCall",
         "strength_score": 80,
     }
 
@@ -61,7 +61,7 @@ def test_option_selection_row_uses_migrated_signal_date(monkeypatch) -> None:
     assert row["stop_loss_price"] is None
 
 
-def test_option_selection_row_uses_shared_target_for_drift_probe_put(monkeypatch) -> None:
+def test_option_selection_row_uses_shared_target_for_put_strategy(monkeypatch) -> None:
     monkeypatch.setenv("TARGET_PCT_EFFECTIVE", "0.05")
     monkeypatch.setenv("SL_PCT_EFFECTIVE", "0.05")
     candidate = SimpleNamespace(
@@ -87,7 +87,7 @@ def test_option_selection_row_uses_shared_target_for_drift_probe_put(monkeypatch
         evaluated_candidate_count=0,
     )
 
-    prediction = {**_prediction(), "primary_strategy": "DRIFT_PROBE_PUT"}
+    prediction = {**_prediction(), "primary_strategy": "ReversalPut"}
     row = option_selection_to_row(
         prediction, result, "NIFTY", "cascade_v1", 25_000, "2026-07-01 15:15:00",
     )
