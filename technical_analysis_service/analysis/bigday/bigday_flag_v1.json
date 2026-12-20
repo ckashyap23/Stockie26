@@ -1,0 +1,18 @@
+{
+  "flag_version": "bigday_flag_v1",
+  "description": "Logistic score for a NIFTY big day: at some point between 09:15 and 15:10 IST the index gets at least 0.6% away from the 09:15 open, either direction. Inputs are known by 09:20 IST. Fitted on 2024-01-02..2025-12-31 (487 days), checked out of sample on 2026 (229 days): flagged days were big 80% of the time vs 48% for unflagged days; 0.6%+ away from the 09:20 price 68% vs 33%.",
+  "big_move_pct": 0.006,
+  "intercept": 0.13549760404328973,
+  "features": [
+    {"name": "gift_preopen_abs_pct", "mean": 0.06452295410950264, "std": 0.07535188708626152, "weight": 0.27974908498267737},
+    {"name": "first_candle_range_pct", "mean": 0.2891686394574739, "std": 0.16478954520925737, "weight": 0.31256505572171545},
+    {"name": "first_candle_abs_drift_pct", "mean": 0.1561747394955601, "std": 0.1495372651963004, "weight": 0.27077228119682134},
+    {"name": "vix_prev_close", "mean": 14.015790554414785, "std": 2.6910351361865255, "weight": 0.1695187086757004},
+    {"name": "atr_pct", "mean": 1.0304707270179843, "std": 0.2129012240971832, "weight": 0.16327980194387262},
+    {"name": "prev_range_pct", "mean": 0.9483780069986484, "std": 0.5715992351687197, "weight": -0.0005097720783970711},
+    {"name": "avg_range_5d_pct", "mean": 0.9486462379677383, "std": 0.32860647117946046, "weight": 0.028688111167142427}
+  ],
+  "threshold": 0.6156276028936962,
+  "threshold_rule": "75th percentile of the 2024-2025 training scores",
+  "train_days": 487
+}

@@ -17,7 +17,8 @@ Supabase/Postgres is the durable store for production data. Local CSVs under
 | `OptionSnapshot` | Forward-only live option quotes used by paper selection/execution. |
 | `OptionSnapshotCalc` | IV and Greeks calculated for live option snapshots. |
 | `OptionOhlc` | Forward-only option audit OHLC, unique by instrument/date/interval. |
-| `PaperExecutionSignal` | Planned and entered paper signals. |
+| `PaperExecutionSignal` | Planned and entered paper signals. `strategy_leg` is `SINGLE` for one-option trades and `CALL`/`PUT` for the two legs of a straddle. |
+| `BigDayFlag` | The 09:20 big-day flag for each trade day, written by the morning prediction job whatever the prediction. The prediction itself is unchanged. |
 | `PaperOrder` | Simulated entry and OCO order lifecycle. |
 | `PaperTradeEvent` | Append-only paper execution event audit. |
 | `PaperTradeResult` | Paper/live trade lifecycle result. |
@@ -36,6 +37,10 @@ Supabase/Postgres is the durable store for production data. Local CSVs under
   regardless of source.
 - Production option selection and paper execution accept only predictions whose
   `primary_strategy_type` is `SIGNAL`.
+- The `BigDayStraddle` paper strategy is the exception: the paper-entry job opens it
+  only when the prediction is `NO_POSITION` and `BigDayFlag` is set. It buys an
+  at-the-money CALL and PUT together (two `cascade_v1` rows, `strategy_leg` CALL / PUT)
+  and exits both at 15:10 IST with no target or stop.
 - Retired prediction columns for regime, drift override, watch promotion, and
   promoted-call entry gating have been dropped from live tables.
 

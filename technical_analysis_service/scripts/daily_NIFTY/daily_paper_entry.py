@@ -15,6 +15,7 @@ load_environment()
 
 from technical_analysis_service.scripts.Common.schedule_guard import skip_if_weekend
 from technical_analysis_service.execution.paper import enter_due_paper_trades, prepare_paper_signals
+from technical_analysis_service.execution.straddle import enter_flagged_straddle
 
 
 def _default_trade_date() -> date:
@@ -75,6 +76,21 @@ def main() -> None:
         "model_version": model_version,
         **entry_result,
     })
+
+    # Step 3 — BigDayStraddle: NO_POSITION prediction + big-day flag set -> buy an ATM straddle.
+    # Independent of steps 1-2 (it only trades on days without a directional signal).
+    try:
+        straddle_result = enter_flagged_straddle(
+            trade_date=trade_date,
+            symbol=symbol,
+            model_version=model_version,
+            max_stale_seconds=args.max_stale_seconds,
+        )
+    except Exception as exc:  # noqa: BLE001 - reported below; the directional entry above already ran
+        straddle_result = {"status": "failed", "reason": str(exc)}
+    print({"step": "bigday_straddle", "trade_date": trade_date.isoformat(), **straddle_result})
+    if straddle_result.get("status") == "failed":
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

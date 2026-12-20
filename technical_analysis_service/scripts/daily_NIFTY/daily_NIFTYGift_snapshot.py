@@ -4,6 +4,7 @@ daily_NIFTYGift_snapshot.py — capture GIFT NIFTY 5m snapshots.
 Three scheduled modes (run at the times shown):
   --mode pre-open (9:11 AM IST): saves gift_0910 = close of the 9:05-9:10 AM candle
                                  (last completed price before the 09:12 decision)
+                                 and gift_0855 = close of the 8:50-8:55 AM candle (big-day flag)
   --mode open   (9:20 AM IST) : saves close_920  = close of the 9:15-9:20 AM candle
   --mode close  (3:20 PM IST) : saves gift_1515  = close of the 3:10-3:15 PM candle
 
@@ -48,6 +49,7 @@ from technical_analysis_service.scripts.Common.schedule_guard import skip_if_wee
 GIFT_NIFTY_TOKEN = 291849
 IST = ZoneInfo("Asia/Kolkata")
 PRE_OPEN_CANDLE_TIME = dtime(9, 5)  # candle that closes at 9:10 AM → gift_0910
+PRE_0855_CANDLE_TIME = dtime(8, 50)  # candle that closes at 8:55 AM → gift_0855 (big-day flag)
 PRE_OPEN_READY_TIME = dtime(9, 10)  # earliest time the 9:05 candle is complete
 OPEN_CANDLE_TIME  = dtime(9, 15)   # candle that closes at 9:20 AM → gift_920
 CLOSE_CANDLE_TIME = dtime(15, 10)  # candle that closes at 3:15 PM → gift_1515
@@ -126,7 +128,27 @@ def run_pre_open(db: SupabaseDatabaseClient, kc: KiteClient, trade_date: date) -
     db.upsert_gift_nifty_0910([(trade_date, float(candle["close"]), now)])
     print(f"  gift_0910 saved for {trade_date}: close={candle['close']}")
     return {"mode": "pre-open", "trade_date": str(trade_date),
-            "status": "ok", "gift_0910": float(candle["close"])}
+            "status": "ok", "gift_0910": float(candle["close"]),
+            "gift_0855": save_gift_0855(db, kc, trade_date)}
+
+
+def save_gift_0855(db: SupabaseDatabaseClient, kc: KiteClient, trade_date: date) -> float | None:
+    """Save gift_0855 = close of the 08:50 candle, the same rule as the 1530/0855 backfill.
+
+    The big-day flag uses the 08:55 -> 09:10 GIFT move. A failure here is reported but never
+    stops the gift_0910 capture, which the morning pipeline needs first.
+    """
+    try:
+        candle = _candle_at(_fetch_candles(kc, *_day_window(trade_date, trade_date)), PRE_0855_CANDLE_TIME, trade_date)
+        if not candle:
+            print(f"  [WARN] GIFT NIFTY 08:50 candle not found for {trade_date}; gift_0855 not saved.")
+            return None
+        db.upsert_gift_nifty_0855([(trade_date, float(candle["close"]))])
+        print(f"  gift_0855 saved for {trade_date}: close={candle['close']}")
+        return float(candle["close"])
+    except Exception as exc:  # noqa: BLE001 - optional input; gift_0910 is already saved
+        print(f"  [WARN] gift_0855 not saved for {trade_date}: {exc}")
+        return None
 
 
 def run_open(db: SupabaseDatabaseClient, kc: KiteClient, trade_date: date) -> dict:
