@@ -19,6 +19,10 @@ from technical_analysis_service.execution.cascade import compute_delta_adjusted_
 
 IST = ZoneInfo("Asia/Kolkata")
 DEFAULT_FORCE_EXIT_TIME = dtime(15, 15)
+# Strategies with a fixed exit: no target ratchet, and a forced exit at 15:10 IST even when the
+# monitor's general end-of-day exit is switched off. BigDayStraddle legs have no target or stop at all.
+FIXED_EXIT_STRATEGIES = frozenset({"StreakContinuationCall", "BigDayStraddle"})
+FIXED_EXIT_TIME = dtime(15, 10)
 
 
 @dataclass(frozen=True)
@@ -122,6 +126,8 @@ def enter_due_paper_trades(
         )
         for signal in signals:
             signal_id = int(signal["id"])
+            if (signal.get("strategy_leg") or "SINGLE") != "SINGLE":
+                continue  # straddle legs are entered together by execution.straddle, never one by one
 
             try:
                 quote = fetch_live_option_quote(
@@ -319,7 +325,7 @@ def monitor_open_paper_trades(
                     trade,
                     executable_bid,
                 )
-                fixed_exit = trade.get("prediction_strategy") == "StreakContinuationCall"
+                fixed_exit = trade.get("prediction_strategy") in FIXED_EXIT_STRATEGIES
                 if exit_reason == "TARGET_HIT" and not fixed_exit:
                     quantity = int(trade.get("quantity") or lot_size or 1)
                     while True:
@@ -566,8 +572,8 @@ def should_force_eod_exit(
 
 
 def _trade_force_exit_time(trade: dict, default: dtime) -> dtime:
-    if trade.get("prediction_strategy") == "StreakContinuationCall":
-        return dtime(15, 10)
+    if trade.get("prediction_strategy") in FIXED_EXIT_STRATEGIES:
+        return FIXED_EXIT_TIME
     raw = trade.get("force_exit_time")
     if isinstance(raw, dtime):
         return raw

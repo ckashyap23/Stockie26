@@ -2,10 +2,14 @@ from __future__ import annotations
 
 
 from datetime import date, datetime
+from pathlib import Path
 from typing import Iterable, Any
 
 from technical_analysis_service.common.config import Settings
 from technical_analysis_service.common.models import OptionInstrument, WatchedInstrument
+
+_MIGRATIONS = Path(__file__).resolve().parent / "migrations"
+_BIGDAY_MIGRATION = _MIGRATIONS / "052_add_bigday_straddle.sql"
 
 
 def _float_or_none(value: Any) -> float | None:
@@ -339,6 +343,33 @@ class SupabaseDatabaseClient:
                 ON CONFLICT (trade_date) DO UPDATE SET
                     gift_0910  = EXCLUDED.gift_0910,
                     fetched_at = EXCLUDED.fetched_at
+                """,
+                rows,
+            )
+        self.conn.commit()
+        return len(rows)
+
+    def upsert_gift_nifty_0855(
+        self,
+        rows: list[tuple],  # (trade_date, gift_0855)
+    ) -> int:
+        """Upsert the 08:50-08:55 IST GIFT NIFTY candle close (gift_0855) by trade_date.
+
+        Only gift_0855 is written; fetched_at is left to the gift_0910 write that runs alongside it.
+        """
+        if not rows:
+            return 0
+        from psycopg2.extras import execute_values
+        migration = _MIGRATIONS / "050_add_gift_nifty_1530_0855.sql"
+        with self.conn.cursor() as cur:
+            cur.execute(migration.read_text(encoding="utf-8"))
+            execute_values(
+                cur,
+                """
+                INSERT INTO "GiftNiftySnapshot" (trade_date, gift_0855)
+                VALUES %s
+                ON CONFLICT (trade_date) DO UPDATE SET
+                    gift_0855 = EXCLUDED.gift_0855
                 """,
                 rows,
             )
@@ -1082,11 +1113,12 @@ class SupabaseDatabaseClient:
                     entry_option_delta          double precision,
                     initial_target_move         double precision,
                     initial_stop_move           double precision,
+                    strategy_leg               varchar(10) NOT NULL DEFAULT 'SINGLE',
                     error_message              text,
                     created_at                 timestamptz NOT NULL DEFAULT now(),
                     updated_at                 timestamptz NOT NULL DEFAULT now(),
                     CONSTRAINT uq_paper_execution_signal UNIQUE
-                        (symbol, model_version, signal_trade_date, paper_trade_date, paper_platform)
+                        (symbol, model_version, signal_trade_date, paper_trade_date, paper_platform, strategy_leg)
                 )
             """)
             cur.execute(
@@ -1239,6 +1271,7 @@ class SupabaseDatabaseClient:
                 CREATE INDEX IF NOT EXISTS ix_paper_trade_event_signal
                     ON "PaperTradeEvent" (paper_execution_signal_id, event_time)
             """)
+            cur.execute(_BIGDAY_MIGRATION.read_text(encoding="utf-8"))
         self.conn.commit()
 
     def prepare_paper_execution_signals(
@@ -1352,6 +1385,114 @@ class SupabaseDatabaseClient:
         self.conn.commit()
         return inserted
 
+    def get_daily_prediction_for_trade_date(
+        self,
+        trade_date: date,
+        symbol: str = "NIFTY",
+        model_version: str = "cascade_v1",
+    ) -> dict | None:
+        """The daily prediction row whose trade executes on trade_date (signal_date = D-1)."""
+        from psycopg2.extras import RealDictCursor
+        with self.conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT signal_date, next_trade_date, final_prediction, effective_prediction,
+                       primary_strategy, close_1515, vix_close
+                FROM "NiftyPrediction"
+                WHERE symbol = %s AND model_version = %s AND next_trade_date = %s
+                ORDER BY signal_date DESC
+                LIMIT 1
+                """,
+                (symbol.upper(), model_version, trade_date),
+            )
+            row = cur.fetchone()
+        return dict(row) if row else None
+
+    def upsert_bigday_flag(self, row: dict) -> None:
+        """Write one BigDayFlag row (keyed by symbol, trade_date, flag_version)."""
+        from psycopg2.extras import Json
+        with self.conn.cursor() as cur:
+            cur.execute(_BIGDAY_MIGRATION.read_text(encoding="utf-8"))
+            cur.execute(
+                """
+                INSERT INTO "BigDayFlag" (
+                    symbol, trade_date, flag_version, signal_date,
+                    score, threshold, flagged, status, missing_inputs, inputs_json, computed_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())
+                ON CONFLICT (symbol, trade_date, flag_version) DO UPDATE SET
+                    signal_date = EXCLUDED.signal_date,
+                    score = EXCLUDED.score,
+                    threshold = EXCLUDED.threshold,
+                    flagged = EXCLUDED.flagged,
+                    status = EXCLUDED.status,
+                    missing_inputs = EXCLUDED.missing_inputs,
+                    inputs_json = EXCLUDED.inputs_json,
+                    computed_at = now()
+                """,
+                (
+                    row["symbol"], row["trade_date"], row["flag_version"], row.get("signal_date"),
+                    row.get("score"), row["threshold"], bool(row.get("flagged")), row["status"],
+                    row.get("missing_inputs"), Json(row.get("inputs") or {}),
+                ),
+            )
+        self.conn.commit()
+
+    def get_bigday_flag(self, trade_date: date, flag_version: str, symbol: str = "NIFTY") -> dict | None:
+        """The BigDayFlag row for trade_date, or None when the flag has not been scored for that day."""
+        from psycopg2.extras import RealDictCursor
+        with self.conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT to_regclass('\"BigDayFlag\"') IS NOT NULL AS present")
+            if not cur.fetchone()["present"]:
+                return None
+            cur.execute(
+                """
+                SELECT trade_date, flag_version, signal_date, score, threshold, flagged, status, missing_inputs
+                FROM "BigDayFlag"
+                WHERE symbol = %s AND trade_date = %s AND flag_version = %s
+                """,
+                (symbol.upper(), trade_date, flag_version),
+            )
+            row = cur.fetchone()
+        return dict(row) if row else None
+
+    def insert_straddle_leg_signal(self, leg: dict) -> tuple[int, str]:
+        """Insert one straddle leg as a PLANNED paper signal; return (id, status).
+
+        Re-running on the same day returns the existing leg instead of creating a second one.
+        """
+        self.ensure_paper_trade_tables()
+        columns = (
+            "symbol", "model_version", "signal_trade_date", "paper_trade_date", "paper_platform",
+            "direction", "selected_strategy", "prediction_strategy", "strategy_leg",
+            "option_symbol", "option_token", "option_type", "quantity", "lot_size",
+            "planned_entry_price", "source_selection_trade_date", "source_final_prediction",
+            "signal_day_close_1515",
+        )
+        with self.conn.cursor() as cur:
+            cur.execute(
+                f"""
+                INSERT INTO "PaperExecutionSignal" ({", ".join(columns)})
+                VALUES ({", ".join(["%s"] * len(columns))})
+                ON CONFLICT ON CONSTRAINT uq_paper_execution_signal DO NOTHING
+                RETURNING id, status
+                """,
+                tuple(leg[c] for c in columns),
+            )
+            row = cur.fetchone()
+            if row is None:
+                cur.execute(
+                    """
+                    SELECT id, status FROM "PaperExecutionSignal"
+                    WHERE symbol = %s AND model_version = %s AND signal_trade_date = %s
+                      AND paper_trade_date = %s AND paper_platform = %s AND strategy_leg = %s
+                    """,
+                    (leg["symbol"], leg["model_version"], leg["signal_trade_date"],
+                     leg["paper_trade_date"], leg["paper_platform"], leg["strategy_leg"]),
+                )
+                row = cur.fetchone()
+        self.conn.commit()
+        return int(row[0]), str(row[1])
+
     def list_paper_execution_signals(
         self,
         trade_date: date | None = None,
@@ -1437,7 +1578,7 @@ class SupabaseDatabaseClient:
                        s.option_type, s.quantity, s.lot_size,
                        s.planned_entry_price, s.target_1_pct, s.target_1_price,
                        s.stop_loss_pct, s.stop_loss_price, s.source_final_prediction,
-                       s.signal_day_close_1515,
+                       s.signal_day_close_1515, s.strategy_leg,
                        s.status AS signal_status,
                        r.entry_price, r.entry_time, r.current_price,
                        r.current_quote_time, r.exit_price, r.exit_time, r.exit_reason,
@@ -1655,11 +1796,12 @@ class SupabaseDatabaseClient:
         entry_price: float,
         entry_time: datetime,
         underlying_price: float,
-        option_delta: float,
-        target_price: float,
-        stop_loss_price: float,
+        option_delta: float | None,
+        target_price: float | None,
+        stop_loss_price: float | None,
         payload: dict | None = None,
     ) -> int:
+        """Open the position. Target and stop may be None (time-exit-only trades such as straddle legs)."""
         self.ensure_paper_trade_tables()
         from psycopg2.extras import Json
 
@@ -1710,8 +1852,8 @@ class SupabaseDatabaseClient:
                     stop_loss_price,
                     underlying_price,
                     option_delta,
-                    target_price - entry_price,
-                    entry_price - stop_loss_price,
+                    target_price - entry_price if target_price is not None else None,
+                    entry_price - stop_loss_price if stop_loss_price is not None else None,
                     signal_id,
                 ),
             )

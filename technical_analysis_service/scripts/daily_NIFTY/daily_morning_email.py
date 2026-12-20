@@ -54,19 +54,67 @@ def _pct(value) -> str:
         return "-"
 
 
+def _is_straddle_leg(trade: dict) -> bool:
+    return (trade.get("strategy_leg") or "SINGLE").upper() != "SINGLE"
+
+
+def _status(trade: dict) -> str:
+    return (trade.get("trade_status") or trade.get("signal_status") or "-").upper()
+
+
+def bigday_lines(direction: str, flag: dict | None, legs: list[dict]) -> list[str]:
+    """The big-day flag and, on a NO_POSITION day with the flag set, the straddle's two legs."""
+    lines = ["", "Big-day flag (09:20 read: will NIFTY move 0.6% from the open either way?)"]
+    if not flag:
+        return lines + ["  Not scored for this date (the prediction job records it; check its log)."]
+    if (flag.get("status") or "").upper() != "SCORED":
+        missing = flag.get("missing_inputs") or "-"
+        return lines + [f"  Not scored: missing inputs ({missing}). No straddle."]
+    state = "ON" if flag.get("flagged") else "off"
+    lines.append(f"  {state}: score {_num(flag.get('score'), 3)} vs threshold {_num(flag.get('threshold'), 3)}")
+    if not flag.get("flagged"):
+        return lines
+    if not legs:
+        return lines + ["  Straddle: none found yet (paper entry may have failed or still be pending)."]
+    lines += ["", "Big-day straddle (buy the at-the-money CALL and PUT; both exit at 15:10, no target or stop)"]
+    total = 0.0
+    for leg in sorted(legs, key=lambda t: t.get("strategy_leg") or ""):
+        price = leg.get("entry_price") or leg.get("planned_entry_price")
+        try:
+            quantity, lot_size = int(leg.get("quantity")), int(leg.get("lot_size"))
+            size = f"{quantity // lot_size} lots x {lot_size} = {quantity} units"
+            amount = float(quantity) * float(price)
+            total += amount if _status(leg) != "FAILED" else 0.0
+            amount_text = f"Rs {amount:,.2f}"
+        except (TypeError, ValueError, ZeroDivisionError):
+            size, amount_text = "-", "-"
+        lines.append(f"  {leg.get('strategy_leg')} [{_status(leg)}]  {leg.get('option_symbol') or '-'}  "
+                     f"{size}  entry {_num(price)}  amount {amount_text}")
+    if any(_status(leg) == "FAILED" for leg in legs):
+        lines.append("  Entry failed: neither leg was bought.")
+    else:
+        lines.append(f"  Total premium: Rs {total:,.2f}")
+    return lines
+
+
 def build_message(
     trade_date: date,
     symbol: str,
     summary: dict,
     trades: list[dict],
     attachment_note: str,
+    bigday: dict | None = None,
 ) -> tuple[str, str, str]:
     """Return (subject, plain text, html). Pure function: all data comes in as arguments."""
     direction = (summary.get("direction") or "").upper() if summary else ""
+    legs = [t for t in trades if _is_straddle_leg(t)]
+    trades = [t for t in trades if not _is_straddle_leg(t)]
     if not summary:
         label = "NO PREDICTION"
     elif direction in TRADE_DIRECTIONS:
         label = direction
+    elif any(_status(leg) != "FAILED" for leg in legs):
+        label = "STRADDLE"
     else:
         label = "NO TRADE"
     news = summary.get("news_score") if summary else None
@@ -113,7 +161,9 @@ def build_message(
                 ]
         else:
             reason = summary.get("no_trade_reason")
-            lines += ["", "No option trade for this date." + (f" Reason: {reason}" if reason else "")]
+            lines += ["", "No directional option trade for this date." + (f" Reason: {reason}" if reason else "")]
+            # The big-day straddle only trades NO_POSITION days, so the section is left out on CALL / PUT days.
+            lines += bigday_lines(direction, bigday, legs)
     lines += ["", attachment_note]
     text = "\n".join(lines)
     page = f'<pre style="font-family:Consolas,Menlo,monospace;font-size:13px;line-height:1.5">{html.escape(text)}</pre>'
@@ -124,6 +174,18 @@ def fetch_trades(db, trade_date: date, symbol: str, model_version: str) -> list[
     return db.list_paper_trade_results(
         trade_date=trade_date, statuses=("PLANNED", "OPEN", "CLOSED", "FAILED"), symbol=symbol, model_version=model_version
     )
+
+
+def fetch_bigday_flag(db, trade_date: date, symbol: str) -> dict | None:
+    """The day's BigDayFlag row, or None. Never raises: the email reports a missing flag instead."""
+    try:
+        from technical_analysis_service.analysis.bigday.flag import load_model
+
+        return db.get_bigday_flag(trade_date, load_model()["flag_version"], symbol)
+    except Exception as exc:  # noqa: BLE001
+        db.conn.rollback()
+        print(f"WARN big-day flag not read: {exc}", file=sys.stderr)
+        return None
 
 
 def fetch_news_csv(trade_date: date, path: str = "csv", filename: str | None = None,
@@ -164,6 +226,7 @@ def main() -> int:
     try:
         summary = fetch_signal_summary(db.conn, symbol, args.model_version, trade_date)
         trades = fetch_trades(db, trade_date, symbol, args.model_version)
+        bigday = fetch_bigday_flag(db, trade_date, symbol)
     finally:
         db.close()
 
@@ -173,7 +236,7 @@ def main() -> int:
         trade_date, "csv/filtered", filtered_name, "every headline left out of the score, with the stage that removed it")
     if filtered_bytes:
         note = f"{note}" + chr(10) + filtered_note
-    subject, text, page = build_message(trade_date, symbol, summary, trades, note)
+    subject, text, page = build_message(trade_date, symbol, summary, trades, note, bigday)
     if args.dry_run:
         print(subject + "\n\n" + text)
         return 0

@@ -21,6 +21,9 @@ What it does
      blank until the outcome lands on a later run.
   2. Upserts every prediction row into the Supabase "NiftyPrediction" table
      (durable across Render runs; the CSV/summary remain for the Flask dashboard).
+  3. Scores the 09:20 big-day flag for the latest row's trade day and stores it in
+     "BigDayFlag" (analysis/bigday/flag.py). The prediction is not changed by it;
+     paper entry reads both. A flag failure is reported and never fails the job.
 
 Why both CSV and DB: Render's filesystem is ephemeral, so the DB is the durable
 record (and lets yesterday's pending row get its actual_trade_label filled in on
@@ -96,6 +99,34 @@ def _frame_to_rows(df: pd.DataFrame, symbol: str, model_version: str) -> list[di
     return rows
 
 
+def _record_bigday_flag(db, latest: pd.Series, underlying: str) -> dict | None:
+    """Store the big-day flag for the latest prediction's trade day; never fails the prediction job.
+
+    Run before 09:20 (or in the evening for the next day) the 09:15 candle is not there yet, so the row
+    is MISSING_INPUTS; the 09:24 run on the trade day overwrites it with the scored flag.
+    """
+    try:
+        from technical_analysis_service.analysis.bigday.flag import record_bigday_flag
+        trade_date, signal_date = pd.to_datetime(latest.get("next_trade_date")), pd.to_datetime(latest["signal_date"])
+        if pd.isna(trade_date):
+            return None
+        vix = pd.to_numeric(latest.get("vix_close"), errors="coerce")
+        row = record_bigday_flag(db, trade_date.date(), signal_date.date(),
+                                 None if pd.isna(vix) else float(vix), underlying.upper())
+        print(f"  big-day flag for {row['trade_date']}: status={row['status']} flagged={row['flagged']} "
+              f"score={row['score'] if row['score'] is None else round(row['score'], 4)} "
+              f"threshold={round(row['threshold'], 4)}"
+              + (f" missing={row['missing_inputs']}" if row["missing_inputs"] else ""))
+        return {k: row[k] for k in ("trade_date", "status", "flagged", "score")}
+    except Exception as exc:  # noqa: BLE001 - the flag is optional; the prediction must still be written
+        try:
+            db.conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        print(f"  [WARN] big-day flag not recorded: {exc}")
+        return None
+
+
 def run_daily_nifty_prediction(
     underlying: str = "NIFTY",
     output_path: Path = DEFAULT_OUTPUT,
@@ -124,6 +155,7 @@ def run_daily_nifty_prediction(
 
     # 2) persist to Supabase (durable record across Render runs).
     db_rows = 0
+    bigday_flag = None
     if write_db:
         settings = get_settings()
         if not (settings.database_provider == "supabase" or settings.supabase_conn_str):
@@ -136,6 +168,7 @@ def run_daily_nifty_prediction(
         db.connect()
         try:
             db_rows = db.upsert_nifty_predictions(rows)
+            bigday_flag = _record_bigday_flag(db, latest, underlying)
         finally:
             db.close()
         print(f"Upserted {db_rows} row(s) into NiftyPrediction "
@@ -146,6 +179,7 @@ def run_daily_nifty_prediction(
         "graded_rows": int(result.get("graded_rows", 0)),
         "pending_predicted": int(result.get("pending_predicted", 0)),
         "db_rows": db_rows,
+        "bigday_flag": bigday_flag,
         "path": str(output_path),
         "summary_path": result.get("summary_path"),
     }

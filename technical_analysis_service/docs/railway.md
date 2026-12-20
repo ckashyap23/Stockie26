@@ -70,8 +70,10 @@ the prediction does not read it.
 ## Morning email
 
 The `morning-email` job sends the only email, at 09:32 IST (after prediction at 09:24 and paper entry at 09:27, so the paper trade exists). Subject:
-`Stockie <trade date> | NIFTY <CALL|PUT|NO TRADE> | News <score>`. The body has the selected option and, when there is a trade, the paper trade
-(lots x lot size, entry price, amount, target and stop-loss prices with their NIFTY-move percentages). The CSV attachment is fetched from the news
+`Stockie <trade date> | NIFTY <CALL|PUT|STRADDLE|NO TRADE> | News <score>`. The body has the selected option and, when there is a trade, the paper trade
+(lots x lot size, entry price, amount, target and stop-loss prices with their NIFTY-move percentages). On NO_POSITION days it also shows the big-day flag
+(score vs threshold) and, when the flag is on, the big-day straddle's CALL and PUT legs and their total premium; CALL / PUT days have no
+big-day section. The CSV attachment is fetched from the news
 service (`/v1/signal/<date>/csv`): one row per article and seed with the Gemini direction, intensity, score and rationale. A missing news score, paper
 trade or attachment is stated in the email, never a reason for it not to be sent. Test without sending: `python -m technical_analysis_service.scripts.daily_NIFTY.daily_morning_email --dry-run`.
 The news service sends no email.
