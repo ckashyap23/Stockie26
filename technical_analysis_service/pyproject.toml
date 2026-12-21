@@ -21,7 +21,7 @@ technical-analysis-service = "technical_analysis_service.__main__:main"
 
 [tool.setuptools]
 include-package-data = true
-packages = ["technical_analysis_service", "technical_analysis_service.analysis", "technical_analysis_service.analysis.cascade", "technical_analysis_service.analysis.optionselection", "technical_analysis_service.analysis.prediction", "technical_analysis_service.backtest", "technical_analysis_service.backtest.production", "technical_analysis_service.backtest.vectorbt_trades", "technical_analysis_service.common", "technical_analysis_service.data_manager", "technical_analysis_service.data_manager.db", "technical_analysis_service.diagnostics", "technical_analysis_service.execution", "technical_analysis_service.scripts", "technical_analysis_service.scripts.backfill_NIFTY", "technical_analysis_service.scripts.Common", "technical_analysis_service.scripts.daily_NIFTY"]
+packages = ["technical_analysis_service", "technical_analysis_service.analysis", "technical_analysis_service.analysis.bigday", "technical_analysis_service.analysis.cascade", "technical_analysis_service.analysis.optionselection", "technical_analysis_service.analysis.prediction", "technical_analysis_service.backtest", "technical_analysis_service.backtest.production", "technical_analysis_service.backtest.vectorbt_trades", "technical_analysis_service.common", "technical_analysis_service.data_manager", "technical_analysis_service.data_manager.db", "technical_analysis_service.diagnostics", "technical_analysis_service.execution", "technical_analysis_service.scripts", "technical_analysis_service.scripts.backfill_NIFTY", "technical_analysis_service.scripts.Common", "technical_analysis_service.scripts.daily_NIFTY"]
 
 [tool.setuptools.package-dir]
 technical_analysis_service = "."
@@ -30,7 +30,7 @@ technical_analysis_service = "."
 dependencies = {file = ["requirements.txt"]}
 
 [tool.setuptools.package-data]
-technical_analysis_service = ["analysis/*.yaml", "analysis/cascade/*.yaml", "data_manager/db/migrations/*.sql", "docs/*.md", "docs/design/*.yaml"]
+technical_analysis_service = ["analysis/*.yaml", "analysis/cascade/*.yaml", "analysis/bigday/*.json", "data_manager/db/migrations/*.sql", "docs/*.md", "docs/design/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
