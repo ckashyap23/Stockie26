@@ -35,7 +35,7 @@ INTRADAY_STRATEGY_DEFINITIONS: dict[str, str] = {
         "09:46: on a NO_POSITION day that is not an expiry day, if NIFTY moved at least 0.25% "
         "from the previous close to the 09:40 candle close, plan a trade in that direction.\n"
         "14:45: buy 1 lot of the at-the-money option on the nearest expiry at the ask.\n"
-        "15:15: forced exit at the bid. No target or stop.\n"
+        "15:15: forced exit at the bid. No target or stop. Charges (Kite contract note) give the net P&L.\n"
         "Backtest (NIFTY move, no option costs): 2024-2025 about 0.00% per trade; "
         "2026 +0.034% per trade, 55% right, 123 trades."
     ),
@@ -48,6 +48,8 @@ COLUMNS = [
     "entry_time", "entry_spot", "entry_price", "exit_time", "exit_spot", "exit_price",
     "spot_return_pct", "option_return_pct", "pnl",
 ]
+# Added by intraday_analysis_service migration 002; read only when the table has them.
+CHARGE_COLUMNS = ["total_charges", "net_pnl", "net_return_pct", "charges_status"]
 
 
 def load_intraday_rows(start: date | None = None, end: date | None = None,
@@ -58,7 +60,7 @@ def load_intraday_rows(start: date | None = None, end: date | None = None,
 
     settings = get_settings()
     if not settings.supabase_conn_str:
-        return pd.DataFrame(columns=COLUMNS), "SUPABASE_CONN_STR is missing, so intraday trades cannot be loaded."
+        return pd.DataFrame(columns=COLUMNS + CHARGE_COLUMNS), "SUPABASE_CONN_STR is missing, so intraday trades cannot be loaded."
     try:
         db = get_database_client(settings)
         db.connect()
@@ -67,7 +69,7 @@ def load_intraday_rows(start: date | None = None, end: date | None = None,
                 cur.execute("SELECT to_regclass(%s)", (TABLE,))
                 if cur.fetchone()[0] is None:
                     # The intraday service creates the table on its first run.
-                    return pd.DataFrame(columns=COLUMNS), ""
+                    return pd.DataFrame(columns=COLUMNS + CHARGE_COLUMNS), ""
                 where, params = ["symbol = %s"], [symbol]
                 if start is not None:
                     where.append("trade_date >= %s")
@@ -75,8 +77,13 @@ def load_intraday_rows(start: date | None = None, end: date | None = None,
                 if end is not None:
                     where.append("trade_date <= %s")
                     params.append(end)
+                cur.execute("SELECT column_name FROM information_schema.columns WHERE table_name = %s",
+                            (TABLE.strip('"'),))
+                present = {r[0] for r in cur.fetchall()}
+                charge_cols = [c for c in CHARGE_COLUMNS if c in present]
+                select = COLUMNS + charge_cols + [f"NULL AS {c}" for c in CHARGE_COLUMNS if c not in present]
                 cur.execute(
-                    f"SELECT {', '.join(COLUMNS)} FROM {TABLE} WHERE {' AND '.join(where)} "
+                    f"SELECT {', '.join(select)} FROM {TABLE} WHERE {' AND '.join(where)} "
                     "ORDER BY trade_date DESC, strategy",
                     params,
                 )
@@ -84,8 +91,8 @@ def load_intraday_rows(start: date | None = None, end: date | None = None,
         finally:
             db.close()
     except Exception as exc:
-        return pd.DataFrame(columns=COLUMNS), f"Could not load intraday paper trades: {exc}"
-    return pd.DataFrame(rows, columns=COLUMNS), ""
+        return pd.DataFrame(columns=COLUMNS + CHARGE_COLUMNS), f"Could not load intraday paper trades: {exc}"
+    return pd.DataFrame(rows, columns=COLUMNS + CHARGE_COLUMNS), ""
 
 
 def filter_rows(df: pd.DataFrame, strategy: str = "", status: str = "") -> pd.DataFrame:
@@ -116,6 +123,9 @@ def strategy_stats(df: pd.DataFrame) -> dict[str, Any]:
     pnl = _num(closed["pnl"])
     graded = spot.dropna()
     priced = pnl.dropna()
+    charged = closed.get("charges_status", pd.Series(index=closed.index, dtype=object)) == "CALCULATED"
+    net = _num(closed["net_pnl"])[charged] if "net_pnl" in closed else pd.Series(dtype=float)
+    costs = _num(closed["total_charges"])[charged] if "total_charges" in closed else pd.Series(dtype=float)
     skipped = status[status.str.startswith(SKIPPED_PREFIX)]
     return {
         "days": len(df),
@@ -130,6 +140,10 @@ def strategy_stats(df: pd.DataFrame) -> dict[str, Any]:
         "avg_option_return_pct": option.dropna().mean() if option.notna().any() else None,
         "win_rate_pct": (priced.gt(0).mean() * 100) if len(priced) else None,
         "total_pnl": priced.sum() if len(priced) else None,
+        "charged": int(charged.sum()),
+        "total_charges": costs.sum() if len(costs) else None,
+        "total_net_pnl": net.sum() if len(net) else None,
+        "net_win_rate_pct": (net.gt(0).mean() * 100) if len(net) else None,
         "first_day": str(df["trade_date"].min()) if len(df) else None,
         "last_day": str(df["trade_date"].max()) if len(df) else None,
     }
@@ -160,11 +174,16 @@ def build_summary(df: pd.DataFrame) -> str:
             f"direction right         : {_f(s['direction_right_pct'], '.1f', '%')} of closed trades",
             f"avg NIFTY move in trade : {_f(s['avg_spot_move_pct'], '+.3f', '%')}",
             f"avg option return       : {_f(s['avg_option_return_pct'], '+.2f', '%')}",
-            f"winning trades          : {_f(s['win_rate_pct'], '.1f', '%')}",
-            f"total P&L               : {_f(s['total_pnl'], ',.2f')}",
+            f"winning trades (gross)  : {_f(s['win_rate_pct'], '.1f', '%')}",
+            f"winning trades (net)    : {_f(s['net_win_rate_pct'], '.1f', '%')}",
+            f"total gross P&L         : {_f(s['total_pnl'], ',.2f')}",
+            f"total charges           : {_f(s['total_charges'], ',.2f')}  ({s['charged']} of {s['closed']} closed trades priced)",
+            f"total net P&L           : {_f(s['total_net_pnl'], ',.2f')}",
             "",
         ]
-    lines.append("Paper trades only. P&L is option premium for 1 lot, before brokerage and taxes.")
+    lines.append("Paper trades only. Gross P&L is the option premium change x quantity. Charges are Kite's "
+                 "contract-note charges for the buy and sell (brokerage, STT, exchange and SEBI fees, stamp duty, "
+                 "GST); net P&L = gross - charges.")
     return "\n".join(lines)
 
 
@@ -183,8 +202,10 @@ def build_roster(df: pd.DataFrame) -> pd.DataFrame:
             "Direction Right %": _f(s["direction_right_pct"], ".1f"),
             "Avg NIFTY Move %": _f(s["avg_spot_move_pct"], "+.3f"),
             "Avg Option Return %": _f(s["avg_option_return_pct"], "+.2f"),
-            "Win Rate %": _f(s["win_rate_pct"], ".1f"),
-            "Total P&L": _f(s["total_pnl"], ",.2f"),
+            "Win Rate % (Net)": _f(s["net_win_rate_pct"], ".1f"),
+            "Gross P&L": _f(s["total_pnl"], ",.2f"),
+            "Charges": _f(s["total_charges"], ",.2f"),
+            "Net P&L": _f(s["total_net_pnl"], ",.2f"),
         })
     return pd.DataFrame(rows)
 
@@ -210,36 +231,54 @@ def ist_time(value: Any) -> str:
     return stamp.tz_convert("Asia/Kolkata").strftime("%Y-%m-%d %H:%M IST")
 
 
+PNL_LABELS = {"pnl": "Gross P&L", "total_charges": "Charges", "net_pnl": "Net P&L",
+              "net_return_pct": "Net Return %"}
+
+
+def _with_charges(df: pd.DataFrame) -> pd.DataFrame:
+    """Charges and net P&L only where Kite's charges were calculated; blank otherwise (never assumed 0)."""
+    out = df.copy()
+    for column in CHARGE_COLUMNS:
+        if column not in out:
+            out[column] = None
+    ok = out["charges_status"] == "CALCULATED"
+    for column in ("total_charges", "net_pnl", "net_return_pct"):
+        out[column] = _num(out[column]).where(ok)
+    return out
+
+
 def build_daily_table(df: pd.DataFrame) -> pd.DataFrame:
     """One row per strategy and day, including skipped days."""
-    out = _round(df, {"morning_move_pct": 3, "range_30m_pct": 3, "spot_return_pct": 3,
-                      "option_return_pct": 2, "pnl": 2, "entry_price": 2, "exit_price": 2})
+    out = _round(_with_charges(df), {"morning_move_pct": 3, "range_30m_pct": 3, "spot_return_pct": 3,
+                                     "option_return_pct": 2, "pnl": 2, "entry_price": 2, "exit_price": 2,
+                                     "total_charges": 2, "net_pnl": 2, "net_return_pct": 2})
     out = out[["trade_date", "strategy", "status", "reason", "prediction", "bigday_flagged",
                "is_expiry_day", "morning_move_pct", "range_30m_pct", "direction", "option_symbol",
                "entry_time", "entry_price", "exit_time", "exit_price",
-               "spot_return_pct", "option_return_pct", "pnl"]]
+               "spot_return_pct", "option_return_pct", "pnl", "total_charges", "net_pnl", "net_return_pct"]]
     return out.rename(columns={
         "trade_date": "Trade Date", "strategy": "Strategy", "status": "Status", "reason": "Reason",
         "prediction": "Daily Prediction", "bigday_flagged": "Big Day", "is_expiry_day": "Expiry Day",
         "morning_move_pct": "Morning Move %", "range_30m_pct": "30m Range %", "direction": "Direction",
         "option_symbol": "Option", "entry_time": "Entry Time", "entry_price": "Entry",
         "exit_time": "Exit Time", "exit_price": "Exit", "spot_return_pct": "NIFTY Move %",
-        "option_return_pct": "Option Return %", "pnl": "P&L",
+        "option_return_pct": "Option Return %", **PNL_LABELS,
     })
 
 
 def build_trades_table(df: pd.DataFrame, status: str) -> pd.DataFrame:
     """Actual intraday paper trades with the given status (OPEN or CLOSED)."""
     rows = df[df["status"] == status]
-    out = _round(rows, {"entry_price": 2, "exit_price": 2, "entry_spot": 2, "exit_spot": 2,
-                        "spot_return_pct": 3, "option_return_pct": 2, "pnl": 2})
+    out = _round(_with_charges(rows), {"entry_price": 2, "exit_price": 2, "entry_spot": 2, "exit_spot": 2,
+                                       "spot_return_pct": 3, "option_return_pct": 2, "pnl": 2,
+                                       "total_charges": 2, "net_pnl": 2, "net_return_pct": 2})
     out = out[["trade_date", "strategy", "direction", "option_symbol", "quantity", "entry_time",
                "entry_spot", "entry_price", "exit_time", "exit_spot", "exit_price",
-               "spot_return_pct", "option_return_pct", "pnl"]]
+               "spot_return_pct", "option_return_pct", "pnl", "total_charges", "net_pnl", "net_return_pct"]]
     return out.rename(columns={
         "trade_date": "Trade Date", "strategy": "Strategy", "direction": "Direction",
         "option_symbol": "Option", "quantity": "Qty", "entry_time": "Entry Time",
         "entry_spot": "Entry NIFTY", "entry_price": "Entry", "exit_time": "Exit Time",
         "exit_spot": "Exit NIFTY", "exit_price": "Exit", "spot_return_pct": "NIFTY Move %",
-        "option_return_pct": "Option Return %", "pnl": "P&L",
+        "option_return_pct": "Option Return %", **PNL_LABELS,
     }).reset_index(drop=True)

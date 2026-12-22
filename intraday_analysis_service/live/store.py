@@ -11,15 +11,17 @@ from typing import Any
 
 from psycopg2.extras import Json, RealDictCursor
 
-MIGRATION = Path(__file__).resolve().parent.parent / "migrations" / "001_intraday_paper_trade.sql"
+MIGRATIONS = Path(__file__).resolve().parent.parent / "migrations"
 
 COLUMNS = (
     "status", "reason", "prediction", "is_expiry_day", "bigday_flagged", "prev_close", "day_open", "price_0945",
     "morning_move_pct", "range_30m_pct", "threshold_pct", "direction", "option_symbol", "option_type", "strike",
     "expiry", "lot_size", "quantity", "entry_time", "entry_spot", "entry_bid", "entry_ask", "entry_price",
     "exit_time", "exit_spot", "exit_bid", "exit_ask", "exit_price", "spot_return_pct", "option_return_pct", "pnl",
-    "details",
+    "details", "entry_charges", "exit_charges", "total_charges", "net_pnl", "net_return_pct", "charges_status",
+    "charges_detail", "charges_error",
 )
+JSON_COLUMNS = ("details", "charges_detail")
 
 
 class Store:
@@ -30,7 +32,8 @@ class Store:
 
     def ensure_table(self) -> None:
         with self.conn.cursor() as cur:
-            cur.execute(MIGRATION.read_text(encoding="utf-8"))
+            for sql in sorted(MIGRATIONS.glob("*.sql")):
+                cur.execute(sql.read_text(encoding="utf-8"))
 
     # --- own table ---------------------------------------------------------------------------------
     def get(self, strategy: str, day: date) -> dict | None:
@@ -45,15 +48,25 @@ class Store:
         unknown = set(fields) - set(COLUMNS)
         if unknown:
             raise ValueError(f"unknown columns: {sorted(unknown)}")
-        if "details" in fields and fields["details"] is not None:
-            fields["details"] = Json(fields["details"])
+        for col in JSON_COLUMNS:
+            if fields.get(col) is not None:
+                fields[col] = Json(fields[col])
         cols = list(fields)
-        sql = (f'INSERT INTO "IntradayPaperTrade" (strategy, symbol, trade_date, {", ".join(cols)}) '
-               f'VALUES (%s, %s, %s, {", ".join(["%s"] * len(cols))}) '
-               f'ON CONFLICT ON CONSTRAINT uq_intraday_paper_trade DO UPDATE SET '
-               + ", ".join(f"{c} = EXCLUDED.{c}" for c in cols) + ", updated_at = now()")
+        key = (strategy, self.symbol, day)
+        # Update first: an INSERT .. ON CONFLICT is checked against NOT NULL (status) before the conflict
+        # is found, so a partial update of an existing row (no status) would fail as an upsert.
+        update = (f'UPDATE "IntradayPaperTrade" SET {", ".join(f"{c} = %s" for c in cols)}, updated_at = now() '
+                  'WHERE strategy = %s AND symbol = %s AND trade_date = %s')
+        insert = (f'INSERT INTO "IntradayPaperTrade" (strategy, symbol, trade_date, {", ".join(cols)}) '
+                  f'VALUES (%s, %s, %s, {", ".join(["%s"] * len(cols))}) '
+                  f'ON CONFLICT ON CONSTRAINT uq_intraday_paper_trade DO UPDATE SET '
+                  + ", ".join(f"{c} = EXCLUDED.{c}" for c in cols) + ", updated_at = now()")
         with self.conn.cursor() as cur:
-            cur.execute(sql, (strategy, self.symbol, day, *fields.values()))
+            if cols:
+                cur.execute(update, (*fields.values(), *key))
+                if cur.rowcount:
+                    return
+            cur.execute(insert, (*key, *fields.values()))
 
     # --- shared tables, read only ------------------------------------------------------------------
     def prediction(self, day: date) -> str | None:

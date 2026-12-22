@@ -135,11 +135,19 @@ not it trades.
 |---|---|---|
 | 09:46 | `plan` | Reads the daily prediction, today's 5-minute candles 09:15–09:40 (from Kite), the previous official close and the option expiries. It plans a trade only on NO_POSITION days that are not NIFTY expiry days and where the morning move is at least 0.25%: CALL if up, PUT if down. |
 | 14:45 | `enter` | Buys one lot of the at-the-money option on the nearest expiry after today, at the live ask. The entry window closes at 14:55. |
-| 15:15 | `exit` | Forced exit at the live bid; there is no target or stop. Records the NIFTY move, the option return and the P&L. |
+| 15:15 | `exit` | Forced exit at the live bid; there is no target or stop. Records the NIFTY move, the option return and the gross P&L, then the charges and net P&L (below). |
+| any time | `charges` | Records the charges and net P&L of a closed day whose charges are missing or failed (a retry, or a backfill with `--date`). Not scheduled. |
 
 ```
 python -m intraday_analysis_service.live.momentum_paper --step plan|enter|exit
+python -m intraday_analysis_service.live.momentum_paper --step charges --date 2026-12-21
 ```
+
+- **Charges:** the exit step prices the round trip (entry BUY and exit SELL, product MIS, at the paper
+  fill prices) with Kite's virtual contract note, the same source the daily paper trades use: brokerage,
+  STT, exchange and SEBI charges, stamp duty and GST. `pnl` stays the gross P&L; `total_charges`,
+  `net_pnl` and `net_return_pct` are added (migration 002). If Kite cannot price it, the trade still
+  closes, `charges_status` is FAILED, and the `charges` step can be run later.
 
 - **Retries:** a failed entry or exit leaves the row as it was and exits with code 1, so the scheduled
   job is retried one and two minutes later.

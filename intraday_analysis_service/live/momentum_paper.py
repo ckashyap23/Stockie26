@@ -12,7 +12,10 @@ plan   Reads the day's daily prediction and the first six 5-minute candles (09:1
        Direction: CALL if the morning move is up, PUT if down.
 enter  At 14:45 (window to 14:55): buys one lot of the at-the-money CALL or PUT of the nearest expiry
        after today, at the live ask.
-exit   At 15:15 (forced, no target or stop): sells at the live bid and records NIFTY and option returns.
+exit   At 15:15 (forced, no target or stop): sells at the live bid and records NIFTY and option returns,
+       then the round trip's charges and net P&L (see live/charges.py).
+charges  Records the charges and net P&L of a CLOSED day whose charges are missing or failed: a retry
+       after a failed charge calculation, or a backfill (--date) for days closed before charges existed.
 
 Each step is idempotent: it acts only on the status the previous step left, so a retried task is safe.
 A failed entry or exit leaves the status unchanged and exits with code 1, so the scheduler retries.
@@ -26,6 +29,7 @@ from datetime import date, datetime, time
 
 import pandas as pd
 
+from intraday_analysis_service.live.charges import charge_fields, round_trip_orders
 from intraday_analysis_service.live.market import IST, KiteMarket
 from intraday_analysis_service.live.store import Store
 
@@ -155,15 +159,40 @@ def exit_trade(store: Store, market: KiteMarket, day: date, now: datetime) -> di
     entry_price, entry_spot = float(row["entry_price"]), float(row["entry_spot"])
     details = dict(row.get("details") or {}, exit_quote_time=q.time.isoformat(),
                    exit_price_source="bid" if q.bid else "last")
+    gross = (price - entry_price) * int(row["quantity"])
     store.save(STRATEGY, day, status="CLOSED", exit_time=now, exit_spot=spot.last, exit_bid=q.bid,
                exit_ask=q.ask, exit_price=price,
                spot_return_pct=100 * sign * (spot.last / entry_spot - 1),
                option_return_pct=100 * (price / entry_price - 1),
-               pnl=(price - entry_price) * int(row["quantity"]), details=details)
-    return dict(step="exit", status="CLOSED", price=price, pnl=(price - entry_price) * int(row["quantity"]))
+               pnl=gross, details=details)
+    costs = record_charges(store, market, day)
+    return dict(step="exit", status="CLOSED", price=price, pnl=gross, **costs)
 
 
-STEPS = {"plan": plan, "enter": enter, "exit": exit_trade}
+def record_charges(store: Store, market: KiteMarket, day: date) -> dict:
+    """Charges and net P&L of the day's closed trade. A failure is recorded on the row (charges_status
+    FAILED) and never undoes the exit; the charges step can retry it."""
+    row = store.get(STRATEGY, day)
+    try:
+        fields = charge_fields(row, market.contract_notes(round_trip_orders(row)))
+    except Exception as exc:  # noqa: BLE001 - recorded on the row; the trade itself is closed
+        store.save(STRATEGY, day, charges_status="FAILED", charges_error=str(exc)[:500])
+        return dict(charges_status="FAILED", charges_error=str(exc))
+    store.save(STRATEGY, day, **fields)
+    return dict(charges_status="CALCULATED", total_charges=fields["total_charges"], net_pnl=fields["net_pnl"])
+
+
+def charges(store: Store, market: KiteMarket, day: date, now: datetime) -> dict:
+    row = store.get(STRATEGY, day)
+    if not row or row["status"] != "CLOSED":
+        return dict(step="charges", status=row["status"] if row else None, note="no closed trade")
+    if row.get("charges_status") == "CALCULATED":
+        return dict(step="charges", status="CLOSED", note="charges already recorded",
+                    total_charges=row.get("total_charges"), net_pnl=row.get("net_pnl"))
+    return dict(step="charges", status="CLOSED", **record_charges(store, market, day))
+
+
+STEPS = {"plan": plan, "enter": enter, "exit": exit_trade, "charges": charges}
 
 
 def run_step(step: str, day: date | None = None) -> tuple[dict, bool]:
@@ -174,8 +203,8 @@ def run_step(step: str, day: date | None = None) -> tuple[dict, bool]:
 
     now = datetime.now(IST)
     day = day or now.date()
-    if step != "plan" and day != now.date():
-        raise ValueError("a past date is only allowed for the plan step")
+    if step not in ("plan", "charges") and day != now.date():
+        raise ValueError("a past date is only allowed for the plan and charges steps")
     if day.weekday() >= 5:
         return dict(step=step, status="SKIPPED", reason="weekend"), True
 
@@ -197,7 +226,7 @@ def run_step(step: str, day: date | None = None) -> tuple[dict, bool]:
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--step", choices=sorted(STEPS), required=True)
-    p.add_argument("--date", type=date.fromisoformat, help="trade date (plan only; default today)")
+    p.add_argument("--date", type=date.fromisoformat, help="trade date (plan and charges only; default today)")
     args = p.parse_args(argv)
     result, ok = run_step(args.step, args.date)
     print(json.dumps(result, default=str))

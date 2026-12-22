@@ -51,6 +51,10 @@ class KiteMarket:
         kite.set_access_token(access_token(conn))
         return cls(kite)
 
+    def contract_notes(self, orders: list[dict]) -> list[dict]:
+        """Kite's virtual contract note (charges) for orders that were not placed, one note per order."""
+        return list(self.kite.get_virtual_contract_note(orders) or [])
+
     def quote(self, symbol: str) -> Quote:
         raw = (self.kite.quote([symbol]) or {}).get(symbol)
         if not raw or not raw.get("last_price"):

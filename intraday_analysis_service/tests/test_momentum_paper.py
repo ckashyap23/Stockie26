@@ -52,6 +52,15 @@ class FakeMarket:
         self.morning = morning if morning is not None else candles()
         self.spot_price, self.bid, self.ask = spot, bid, ask
         self.quoted = []
+        self.charged = []
+        self.charges_error = None
+
+    def contract_notes(self, orders):
+        if self.charges_error:
+            raise RuntimeError(self.charges_error)
+        self.charged.append(orders)
+        return [{"charges": {"total": 20.0 + (o["average_price"] * o["quantity"] * 0.001 if o["transaction_type"] == "SELL" else 1.0),
+                             "brokerage": 20.0, "gst": {"total": 3.6}}} for o in orders]
 
     def candles_5m(self, day, until):
         return self.morning
@@ -117,6 +126,17 @@ def test_full_day_plan_enter_exit():
     assert store.row["pnl"] == pytest.approx((110 - 101) * 65)
     assert store.row["spot_return_pct"] == pytest.approx(100 * -(25900 / 25930 - 1))
 
+    # charges: a BUY at the entry and a SELL at the exit, priced as one MIS round trip
+    (orders,) = market.charged
+    assert [(o["transaction_type"], o["average_price"], o["quantity"], o["product"]) for o in orders] == \
+        [("BUY", 101.0, 65, "MIS"), ("SELL", 110.0, 65, "MIS")]
+    total = 21.0 + 20.0 + 110.0 * 65 * 0.001
+    assert store.row["charges_status"] == "CALCULATED"
+    assert store.row["total_charges"] == pytest.approx(total)
+    assert store.row["net_pnl"] == pytest.approx((110 - 101) * 65 - total)
+    assert store.row["net_return_pct"] == pytest.approx(100 * ((110 - 101) * 65 - total) / (101 * 65))
+    assert r["net_pnl"] == pytest.approx(store.row["net_pnl"])
+
 
 def test_every_day_is_recorded_even_when_skipped():
     store = FakeStore(prediction="CALL")
@@ -151,3 +171,40 @@ def test_enter_does_nothing_unless_planned():
     store, market = FakeStore(row=dict(status="SKIPPED_SMALL_MOVE")), FakeMarket()
     assert mp.enter(store, market, DAY, at(14, 46))["note"] == "nothing to enter"
     assert market.quoted == []
+
+
+CLOSED_ROW = dict(status="CLOSED", direction="PUT", option_symbol="NIFTY26D2225550PE", entry_price=65.75,
+                  exit_price=66.2, entry_spot=25548.65, quantity=65, pnl=0.45 * 65, trade_date=DAY)
+
+
+def test_a_failed_charge_calculation_keeps_the_trade_closed_and_can_be_retried():
+    store = FakeStore(row=dict(CLOSED_ROW, status="OPEN"))
+    market = FakeMarket(bid=66.2, ask=66.3)
+    market.charges_error = "Kite down"
+    r = mp.exit_trade(store, market, DAY, at(15, 15, 2))
+    assert r["status"] == "CLOSED" and store.row["status"] == "CLOSED"
+    assert store.row["charges_status"] == "FAILED" and "Kite down" in store.row["charges_error"]
+    assert store.row.get("net_pnl") is None
+
+    market.charges_error = None
+    r = mp.charges(store, market, DAY, at(16, 0))
+    assert r["charges_status"] == "CALCULATED" and store.row["charges_error"] is None
+    assert store.row["net_pnl"] == pytest.approx(store.row["pnl"] - store.row["total_charges"])
+    assert mp.charges(store, market, DAY, at(16, 1))["note"] == "charges already recorded"
+    assert len(market.charged) == 1
+
+
+def test_charges_step_backfills_a_closed_day_and_ignores_other_days():
+    store, market = FakeStore(row=dict(CLOSED_ROW)), FakeMarket()
+    assert mp.charges(store, market, DAY, at(10, 0))["charges_status"] == "CALCULATED"
+    assert store.row["charges_detail"]["product"] == "MIS"
+    assert store.row["charges_detail"]["entry"]["brokerage"] == 20.0
+
+    store = FakeStore(row=dict(status="SKIPPED_PREDICTION"))
+    assert mp.charges(store, market, DAY, at(10, 0))["note"] == "no closed trade"
+
+
+def test_charge_fields_rejects_a_note_without_a_total():
+    from intraday_analysis_service.live.charges import charge_fields
+    with pytest.raises(ValueError):
+        charge_fields(CLOSED_ROW, [{"charges": {"total": 1.0}}, {"charges": {}}])
