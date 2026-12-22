@@ -140,6 +140,8 @@ def build_message(
                 f"  Type / strike / expiry: {summary.get('option_type') or '-'} / {summary.get('strike') or '-'} / {summary.get('expiry') or '-'}",
                 f"  Reference entry price: {_num(summary.get('entry_ref_price'))}",
             ]
+            if not summary.get("option_instrument") and summary.get("no_trade_reason"):
+                lines.append(f"  Option selection found no trade: {summary['no_trade_reason']}")
             if not trades:
                 lines += ["", "Paper trade: none found yet (paper entry may have failed or still be pending)."]
             for trade in trades:

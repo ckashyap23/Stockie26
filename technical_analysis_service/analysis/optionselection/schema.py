@@ -47,6 +47,12 @@ class OptionContract:
     theta: float | None = None
     vega: float | None = None
 
+    # Where volume/open_interest came from: "snapshot" (the stored quote itself),
+    # "prev_session" (the previous session's full-day OptionOhlc row),
+    # "prev_session_missing" (a previous session exists but this contract has no row),
+    # "unavailable" (no previous session stored; volume is not judged).
+    liquidity_basis: str = "snapshot"
+
 
 @dataclass(frozen=True)
 class OptionFeatures:

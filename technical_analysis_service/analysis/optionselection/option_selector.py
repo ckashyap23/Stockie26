@@ -2,7 +2,8 @@ from __future__ import annotations
 
 
 from .option_features import compute_option_features_for_chain
-from .repository import load_option_chain_with_calcs
+from .live_quotes import QuoteFetcher, refresh_contract_quotes
+from .repository import apply_prev_session_liquidity, load_option_chain_with_calcs, load_prev_session_liquidity
 from .risk import calculate_strategy_risk
 from .schema import OptionBias, OptionSelectionResult, OptionStrategyCandidate
 from .scoring import score_option_candidate
@@ -23,6 +24,8 @@ def select_option_strategy(
     spot_price: float,
     as_of_time: str | None = None,
     atm_iv_history_90d: list[float] | None = None,
+    fetch_live_quotes: QuoteFetcher | None = None,
+    diagnostics: dict | None = None,
 ) -> OptionSelectionResult:
     prediction_side = _prediction_side(underlying_view)
     if prediction_side == "NO_POSITION":
@@ -33,6 +36,19 @@ def select_option_strategy(
     contracts = load_option_chain_with_calcs(db_client, underlying_view.symbol, as_of_time=as_of_time)
     if not contracts:
         return no_trade_result(underlying_view.symbol, underlying_view.trade_date, "No option chain rows available", option_bias)
+
+    diag = diagnostics if diagnostics is not None else {}
+    execution_date = str(as_of_time)[:10] if as_of_time else str(underlying_view.trade_date)[:10]
+    try:
+        session_date, session_stats = load_prev_session_liquidity(db_client, underlying_view.symbol, execution_date)
+    except Exception as exc:  # noqa: BLE001 - liquidity falls back to "volume not judged"
+        print(f"WARN previous-session option volume unavailable: {exc}")
+        session_date, session_stats = None, {}
+    contracts = apply_prev_session_liquidity(contracts, session_date, session_stats)
+    diag["liquidity_session"] = session_date
+    if fetch_live_quotes is not None:
+        contracts, refreshed = refresh_contract_quotes(contracts, fetch_live_quotes, spot_price, execution_date)
+        diag["live_quotes_refreshed"] = refreshed
 
     features = compute_option_features_for_chain(contracts, spot_price, underlying_view.trade_date, atm_iv_history_90d)
     atm_iv_rank = _atm_metric(features, spot_price, metric="iv_rank_90d")

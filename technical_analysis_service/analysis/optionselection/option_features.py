@@ -132,7 +132,10 @@ def _liquidity_score(contract: OptionContract, spread_pct: float | None) -> tupl
     elif spread_pct > 0.05:
         score -= 30
         reasons.append("spread above 5%")
-    if contract.volume is None or contract.volume <= 0:
+    # Volume is judged on the previous full session (see repository.apply_prev_session_liquidity):
+    # a few seconds into the open most contracts have not traded yet, which says nothing about
+    # their liquidity. With no previous session stored, volume is not judged at all.
+    if contract.liquidity_basis != "unavailable" and (contract.volume is None or contract.volume <= 0):
         score -= 20
         reasons.append("volume missing or zero")
     if contract.open_interest is None or contract.open_interest <= 0:

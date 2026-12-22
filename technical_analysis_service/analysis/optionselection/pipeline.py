@@ -33,6 +33,7 @@ def run_option_selection_from_db(
     model_version: str = "cascade_v1",
     target_pcts: tuple[float, ...] | None = None,
     stop_loss_pct: float | None = None,
+    live_quotes: bool = False,
 ) -> dict[str, Any]:
     prediction = fetch_prediction_row(db_client.conn, underlying, model_version, trade_date)
     if prediction is None:
@@ -53,7 +54,20 @@ def run_option_selection_from_db(
     )
     as_of_time = f"{execution_date} 09:20:00"
     iv_history = fetch_atm_iv_history(db_client.conn, underlying, spot_price, _to_date(prediction["signal_date"])) if spot_price > 0 else []
-    result = select_option_strategy(db_client, view, spot_price, as_of_time, iv_history or None)
+    fetch_live_quotes = _live_quote_fetcher(execution_date) if live_quotes else None
+    diagnostics: dict[str, Any] = {}
+    result = select_option_strategy(
+        db_client, view, spot_price, as_of_time, iv_history or None,
+        fetch_live_quotes=fetch_live_quotes, diagnostics=diagnostics,
+    )
+    print(
+        f"option liquidity: volume/OI from session {diagnostics.get('liquidity_session') or 'none stored (volume not judged)'}; "
+        + (
+            f"live quotes refreshed for {diagnostics.get('live_quotes_refreshed', 0)} contract(s)"
+            if fetch_live_quotes is not None
+            else "spreads from the stored snapshot"
+        )
+    )
     row = option_selection_to_row(
         prediction,
         result,
@@ -66,6 +80,26 @@ def run_option_selection_from_db(
     )
     written = db_client.upsert_nifty_option_selections([row])
     return {"rows": written, "selection": row}
+
+
+def _live_quote_fetcher(execution_date: str):
+    """Return a Kite quote fetcher only while today's session is open, else None."""
+    from datetime import datetime, time as dtime
+    from zoneinfo import ZoneInfo
+
+    now = datetime.now(ZoneInfo("Asia/Kolkata"))
+    if execution_date != now.date().isoformat() or not (dtime(9, 15) <= now.time() < dtime(15, 30)):
+        return None
+    try:
+        from technical_analysis_service.common.config import get_settings
+        from technical_analysis_service.data_manager.kite_client import KiteClient
+
+        client = KiteClient(get_settings())
+        client.authenticate()
+    except Exception as exc:  # noqa: BLE001 - fall back to the stored snapshot
+        print(f"WARN live option quotes unavailable, using stored snapshot: {exc}")
+        return None
+    return client.fetch_quote_bulk
 
 
 def fetch_prediction_row(conn, underlying: str, model_version: str, trade_date: str | None) -> dict[str, Any] | None:

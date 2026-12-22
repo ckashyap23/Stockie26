@@ -37,6 +37,7 @@ def run_daily_option_selection(
     model_version: str = "cascade_v1",
     target_pcts: tuple[float, float] | None = None,
     stop_loss_pct: float | None = None,
+    live_quotes: bool = True,
 ) -> dict:
     settings = get_settings()
     if not (settings.database_provider == "supabase" or settings.supabase_conn_str):
@@ -54,6 +55,7 @@ def run_daily_option_selection(
             model_version=model_version,
             target_pcts=target_pcts,
             stop_loss_pct=stop_loss_pct,
+            live_quotes=live_quotes,
         )
     finally:
         db.close()
@@ -97,6 +99,11 @@ def main() -> None:
         default=None,
         help="Optional option stop-loss. Use decimal values such as 0.05 or whole-percent values such as 5. Omit to disable stop loss for option selection.",
     )
+    parser.add_argument(
+        "--no-live-quotes",
+        action="store_true",
+        help="Use the stored 09:15 snapshot spreads instead of a live Kite quote (live quotes only apply during today's session).",
+    )
     args = parser.parse_args()
     if not args.trade_date and skip_if_weekend("Option selection"):
         return
@@ -110,6 +117,7 @@ def main() -> None:
         model_version=args.model_version,
         target_pcts=target_pcts,  # type: ignore[arg-type]
         stop_loss_pct=stop_loss_pct,
+        live_quotes=not args.no_live_quotes,
     )
     selection = result["selection"]
     print({

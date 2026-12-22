@@ -167,3 +167,91 @@ def _date_str(value: object) -> str:
             return text
         return str(text)
     return str(value)
+
+
+PREV_SESSION_MAX_AGE_DAYS = 10
+
+
+def load_prev_session_liquidity(
+    db_client,
+    underlying: str,
+    before_date: str,
+) -> tuple[str | None, dict[int, tuple[int | None, int | None]]]:
+    """
+    Return (session_date, {instrument_token: (volume, open_interest)}) for the latest
+    full-day OptionOhlc session strictly before ``before_date``.
+
+    Returns (None, {}) when no session within PREV_SESSION_MAX_AGE_DAYS is stored.
+    """
+    conn = getattr(db_client, "conn", db_client)
+    is_postgres = getattr(db_client, "db_kind", "") == "postgres"
+    ph = "%s" if is_postgres else "?"
+    ohlc = '"OptionOhlc"' if is_postgres else "dbo.OptionOhlc"
+    instrument = '"OptionInstrument"' if is_postgres else "dbo.OptionInstrument"
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            f"""
+            SELECT MAX(trade_date) FROM {ohlc}
+            WHERE UPPER(underlying) = {ph} AND candle_interval = 'day' AND trade_date < {ph}
+            """,
+            [underlying.upper(), before_date],
+        )
+        row = cursor.fetchone()
+        session = row[0] if row else None
+        if session is None:
+            return None, {}
+        session_date = _parse_iso_date(session)
+        if (_parse_iso_date(before_date) - session_date).days > PREV_SESSION_MAX_AGE_DAYS:
+            return None, {}
+        cursor.execute(
+            f"""
+            SELECT i.instrument_token, o.volume, o.open_interest
+            FROM {ohlc} o
+            INNER JOIN {instrument} i ON i.id = o.option_instrument_id
+            WHERE UPPER(o.underlying) = {ph} AND o.candle_interval = 'day' AND o.trade_date = {ph}
+            """,
+            [underlying.upper(), session_date.isoformat()],
+        )
+        stats: dict[int, tuple[int | None, int | None]] = {}
+        for token, volume, open_interest in cursor.fetchall():
+            token_int = _int_or_none(token)
+            if token_int is not None:
+                stats[token_int] = (_int_or_none(volume), _int_or_none(open_interest))
+        return session_date.isoformat(), stats
+    finally:
+        cursor.close()
+
+
+def apply_prev_session_liquidity(
+    contracts: list[OptionContract],
+    session_date: str | None,
+    stats: dict[int, tuple[int | None, int | None]],
+) -> list[OptionContract]:
+    """
+    Replace each contract's volume/open interest with the previous full session's values.
+
+    Same-day volume at the open only says whether a contract happened to trade in the
+    first seconds, not whether it is liquid, so it is never used for liquidity.
+    """
+    from dataclasses import replace
+
+    if session_date is None or not stats:
+        # Nothing stored: keep the snapshot's open interest (it carries over from the
+        # previous day) and do not judge volume.
+        return [replace(c, volume=None, liquidity_basis="unavailable") for c in contracts]
+    output: list[OptionContract] = []
+    for contract in contracts:
+        prev = stats.get(contract.instrument_token) if contract.instrument_token is not None else None
+        if prev is None:
+            output.append(replace(contract, volume=None, liquidity_basis="prev_session_missing"))
+        else:
+            volume, open_interest = prev
+            output.append(replace(contract, volume=volume, open_interest=open_interest, liquidity_basis="prev_session"))
+    return output
+
+
+def _parse_iso_date(value: object) -> date:
+    if isinstance(value, date):
+        return value if type(value) is date else value.date()  # datetime -> date
+    return date.fromisoformat(str(value)[:10])
