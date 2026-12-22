@@ -1280,7 +1280,15 @@ class SupabaseDatabaseClient:
         symbol: str = "NIFTY",
         model_version: str = "cascade_v1",
         paper_platform: str = "STOCKIE",
+        variant_of: str | None = None,
     ) -> int:
+        """Copy the day's option selection into PaperExecutionSignal.
+
+        With ``variant_of`` set, ``model_version`` is an option-filter variant: its selection
+        row is gated on the base model's prediction, and a signal is only created when the
+        variant picked a different contract than the base selection (otherwise the base
+        trade counts for both).
+        """
         from technical_analysis_service.common.config import (
             get_sl_divider, get_sl_pct, get_target_pct,
             get_sl_pct_for_strategy, get_target_pct_for_strategy)
@@ -1304,7 +1312,7 @@ class SupabaseDatabaseClient:
                 JOIN "NiftyPrediction" p
                   ON p.symbol = o.symbol
                  AND p.signal_date = o.trade_date
-                 AND p.model_version = o.model_version
+                 AND p.model_version = %s
                 LEFT JOIN "OptionInstrument" oi ON oi.instrument_token = o.primary_buy_token
                 WHERE UPPER(o.symbol) = %s
                   AND o.model_version = %s
@@ -1316,8 +1324,19 @@ class SupabaseDatabaseClient:
                   AND o.primary_buy_token IS NOT NULL
                   AND o.primary_buy_symbol IS NOT NULL
                   AND o.primary_buy_entry_price IS NOT NULL
+                  AND (
+                      %s IS NULL
+                      OR EXISTS (
+                          SELECT 1 FROM "NiftyOptionSelection" base
+                          WHERE base.symbol = o.symbol
+                            AND base.trade_date = o.trade_date
+                            AND base.model_version = %s
+                            AND base.primary_buy_token IS NOT NULL
+                            AND base.primary_buy_token <> o.primary_buy_token
+                      )
+                  )
                 """,
-                (symbol.upper(), model_version, trade_date),
+                (variant_of or model_version, symbol.upper(), model_version, trade_date, variant_of, variant_of),
             )
             candidates = cur.fetchall()
 

@@ -34,6 +34,7 @@ def run_option_selection_from_db(
     target_pcts: tuple[float, ...] | None = None,
     stop_loss_pct: float | None = None,
     live_quotes: bool = False,
+    variant_min_prev_volume: int | None = None,
 ) -> dict[str, Any]:
     prediction = fetch_prediction_row(db_client.conn, underlying, model_version, trade_date)
     if prediction is None:
@@ -54,7 +55,7 @@ def run_option_selection_from_db(
     )
     as_of_time = f"{execution_date} 09:20:00"
     iv_history = fetch_atm_iv_history(db_client.conn, underlying, spot_price, _to_date(prediction["signal_date"])) if spot_price > 0 else []
-    fetch_live_quotes = _live_quote_fetcher(execution_date) if live_quotes else None
+    fetch_live_quotes = _memoised(_live_quote_fetcher(execution_date)) if live_quotes else None
     diagnostics: dict[str, Any] = {}
     result = select_option_strategy(
         db_client, view, spot_price, as_of_time, iv_history or None,
@@ -79,7 +80,46 @@ def run_option_selection_from_db(
         stop_loss_pct=stop_loss_pct,
     )
     written = db_client.upsert_nifty_option_selections([row])
-    return {"rows": written, "selection": row}
+    output: dict[str, Any] = {"rows": written, "selection": row}
+    if variant_min_prev_volume is not None:
+        # The production row is already written; a variant failure must never affect it.
+        try:
+            from technical_analysis_service.analysis.optionselection.variants import variant_model_version
+
+            variant_version = variant_model_version(model_version)
+            variant_result = select_option_strategy(
+                db_client, view, spot_price, as_of_time, iv_history or None,
+                fetch_live_quotes=fetch_live_quotes, min_prev_session_volume=variant_min_prev_volume,
+            )
+            variant_row = option_selection_to_row(
+                prediction, variant_result, underlying, variant_version, spot_price, as_of_time,
+                target_pcts=target_pcts, stop_loss_pct=stop_loss_pct,
+            )
+            db_client.upsert_nifty_option_selections([variant_row])
+            output["variant_selection"] = variant_row
+            print(
+                f"option filter variant {variant_version} (prev-session volume >= {variant_min_prev_volume:,}): "
+                f"{variant_row.get('primary_buy_symbol') or 'NO_TRADE'}"
+                + (" (same as production)" if variant_row.get("primary_buy_token") == row.get("primary_buy_token") else "")
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"WARN option filter variant failed (production selection unaffected): {exc}")
+    return output
+
+
+def _memoised(fetch):
+    """Reuse one live quote response for the production and variant selections."""
+    if fetch is None:
+        return None
+    cache: dict[tuple, Any] = {}
+
+    def wrapped(keys):
+        key = tuple(keys)
+        if key not in cache:
+            cache[key] = fetch(keys)
+        return cache[key]
+
+    return wrapped
 
 
 def _live_quote_fetcher(execution_date: str):

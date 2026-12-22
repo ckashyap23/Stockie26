@@ -80,6 +80,33 @@ def main() -> None:
         **result,
     })
 
+    # Option-filter variant trades (paper-only, own model_version); never fails the production run.
+    from technical_analysis_service.analysis.optionselection.variants import variant_model_version
+
+    variant_version = variant_model_version(args.model_version)
+    try:
+        variant_pending = None
+        if not args.skip_pending_entry:
+            variant_pending = enter_due_paper_trades(
+                trade_date=trade_date or _default_trade_date(),
+                symbol=args.underlying.upper(),
+                model_version=variant_version,
+                slippage_pct=0.0,
+                max_stale_seconds=args.max_stale_seconds,
+            )
+        variant_result = monitor_open_paper_trades(
+            trade_date=trade_date,
+            symbol=args.underlying.upper(),
+            model_version=variant_version,
+            slippage_pct=args.slippage_pct,
+            max_stale_seconds=args.max_stale_seconds,
+            force_eod_exit=not args.no_eod_force_exit,
+            force_exit_time=dtime.fromisoformat(args.force_exit_time),
+        )
+        print({"model_version": variant_version, "pending_entry_retry": variant_pending, **variant_result})
+    except Exception as exc:  # noqa: BLE001
+        print({"model_version": variant_version, "status": "failed", "reason": str(exc)})
+
 
 if __name__ == "__main__":
     main()

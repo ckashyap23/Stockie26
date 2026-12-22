@@ -26,6 +26,7 @@ def select_option_strategy(
     atm_iv_history_90d: list[float] | None = None,
     fetch_live_quotes: QuoteFetcher | None = None,
     diagnostics: dict | None = None,
+    min_prev_session_volume: int | None = None,
 ) -> OptionSelectionResult:
     prediction_side = _prediction_side(underlying_view)
     if prediction_side == "NO_POSITION":
@@ -51,6 +52,8 @@ def select_option_strategy(
         diag["live_quotes_refreshed"] = refreshed
 
     features = compute_option_features_for_chain(contracts, spot_price, underlying_view.trade_date, atm_iv_history_90d)
+    if min_prev_session_volume is not None:
+        features = _apply_min_prev_session_volume(contracts, features, min_prev_session_volume)
     atm_iv_rank = _atm_metric(features, spot_price, metric="iv_rank_90d")
     atm_iv_percentile = _atm_metric(features, spot_price, metric="iv_percentile_90d")
     min_dte = min((feature.days_to_expiry for feature in features.values()), default=None)
@@ -83,6 +86,31 @@ def select_option_strategy(
         no_trade_reason=None,
         evaluated_candidate_count=len(scored),
     )
+
+
+def _apply_min_prev_session_volume(contracts, features, min_volume: int):
+    """Mark contracts that traded fewer than min_volume units the previous session as not tradeable.
+
+    With no previous session stored (liquidity_basis "unavailable") the rule cannot be
+    judged and nothing is marked, so the variant falls back to the production choice.
+    """
+    from dataclasses import replace
+
+    out = dict(features)
+    for contract in contracts:
+        if contract.liquidity_basis == "unavailable":
+            continue
+        if (contract.volume or 0) >= min_volume:
+            continue
+        feature = out.get(contract.tradingsymbol)
+        if feature is None:
+            continue
+        out[contract.tradingsymbol] = replace(
+            feature,
+            is_tradeable=False,
+            rejection_reasons=[*feature.rejection_reasons, f"previous-session volume below {min_volume:,}"],
+        )
+    return out
 
 
 def no_trade_result(

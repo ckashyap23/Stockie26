@@ -97,6 +97,27 @@ def bigday_lines(direction: str, flag: dict | None, legs: list[dict]) -> list[st
     return lines
 
 
+def variant_lines(summary: dict, variant: dict | None) -> list[str]:
+    """One line on the option-filter variant (paper-only comparison, its own model_version)."""
+    from technical_analysis_service.analysis.optionselection.variants import MIN_PREV_SESSION_VOLUME
+
+    head = f"Option filter test (previous-day volume >= {MIN_PREV_SESSION_VOLUME:,}): "
+    if not variant or not variant.get("selection"):
+        return ["", head + "not run for this date."]
+    selection = variant["selection"]
+    symbol = selection.get("primary_buy_symbol")
+    if not symbol:
+        return ["", head + f"no trade ({selection.get('no_trade_reason') or 'no candidate'})."]
+    if symbol == summary.get("option_instrument"):
+        return ["", head + "same contract as above, no separate trade."]
+    trades = variant.get("trades") or []
+    if not trades:
+        return ["", head + f"picked {symbol}; paper trade not found yet."]
+    trade = trades[0]
+    price = trade.get("entry_price") or trade.get("planned_entry_price")
+    return ["", head + f"picked {symbol} [{_status(trade)}] entry {_num(price)}."]
+
+
 def build_message(
     trade_date: date,
     symbol: str,
@@ -104,6 +125,7 @@ def build_message(
     trades: list[dict],
     attachment_note: str,
     bigday: dict | None = None,
+    variant: dict | None = None,
 ) -> tuple[str, str, str]:
     """Return (subject, plain text, html). Pure function: all data comes in as arguments."""
     direction = (summary.get("direction") or "").upper() if summary else ""
@@ -161,6 +183,7 @@ def build_message(
                     f"  Target: {_num(trade.get('target_1_price'))}  ({_pct(trade.get('target_1_pct'))})",
                     f"  Stop loss: {_num(trade.get('stop_loss_price'))}  ({_pct(trade.get('stop_loss_pct'))})",
                 ]
+            lines += variant_lines(summary, variant)
         else:
             reason = summary.get("no_trade_reason")
             lines += ["", "No directional option trade for this date." + (f" Reason: {reason}" if reason else "")]
@@ -170,6 +193,28 @@ def build_message(
     text = "\n".join(lines)
     page = f'<pre style="font-family:Consolas,Menlo,monospace;font-size:13px;line-height:1.5">{html.escape(text)}</pre>'
     return subject, text, page
+
+
+def fetch_variant(db, trade_date: date, symbol: str, model_version: str) -> dict | None:
+    """The option-filter variant's selection and paper trade for trade_date; None on any error."""
+    from technical_analysis_service.analysis.optionselection.variants import variant_model_version
+
+    variant_version = variant_model_version(model_version)
+    try:
+        with db.conn.cursor() as cur:
+            cur.execute(
+                """SELECT primary_buy_symbol, no_trade_reason FROM "NiftyOptionSelection"
+                   WHERE UPPER(symbol) = %s AND model_version = %s AND next_trade_date = %s""",
+                (symbol.upper(), variant_version, trade_date),
+            )
+            row = cur.fetchone()
+        if row is None:
+            return None
+        selection = {"primary_buy_symbol": row[0], "no_trade_reason": row[1]}
+        return {"selection": selection, "trades": fetch_trades(db, trade_date, symbol, variant_version)}
+    except Exception:  # noqa: BLE001 - the comparison line is optional
+        db.conn.rollback()
+        return None
 
 
 def fetch_trades(db, trade_date: date, symbol: str, model_version: str) -> list[dict]:
@@ -229,6 +274,7 @@ def main() -> int:
         summary = fetch_signal_summary(db.conn, symbol, args.model_version, trade_date)
         trades = fetch_trades(db, trade_date, symbol, args.model_version)
         bigday = fetch_bigday_flag(db, trade_date, symbol)
+        variant = fetch_variant(db, trade_date, symbol, args.model_version)
     finally:
         db.close()
 
@@ -238,7 +284,7 @@ def main() -> int:
         trade_date, "csv/filtered", filtered_name, "every headline left out of the score, with the stage that removed it")
     if filtered_bytes:
         note = f"{note}" + chr(10) + filtered_note
-    subject, text, page = build_message(trade_date, symbol, summary, trades, note, bigday)
+    subject, text, page = build_message(trade_date, symbol, summary, trades, note, bigday, variant)
     if args.dry_run:
         print(subject + "\n\n" + text)
         return 0

@@ -28,6 +28,7 @@ load_environment()
 from technical_analysis_service.common.config import get_settings, normalize_pct
 from technical_analysis_service.data_manager.db.client_factory import get_database_client
 from technical_analysis_service.analysis.optionselection.pipeline import run_option_selection_from_db
+from technical_analysis_service.analysis.optionselection.variants import MIN_PREV_SESSION_VOLUME
 from technical_analysis_service.scripts.Common.schedule_guard import skip_if_weekend
 
 
@@ -38,6 +39,7 @@ def run_daily_option_selection(
     target_pcts: tuple[float, float] | None = None,
     stop_loss_pct: float | None = None,
     live_quotes: bool = True,
+    variant: bool = True,
 ) -> dict:
     settings = get_settings()
     if not (settings.database_provider == "supabase" or settings.supabase_conn_str):
@@ -56,6 +58,7 @@ def run_daily_option_selection(
             target_pcts=target_pcts,
             stop_loss_pct=stop_loss_pct,
             live_quotes=live_quotes,
+            variant_min_prev_volume=MIN_PREV_SESSION_VOLUME if variant else None,
         )
     finally:
         db.close()
@@ -104,6 +107,11 @@ def main() -> None:
         action="store_true",
         help="Use the stored 09:15 snapshot spreads instead of a live Kite quote (live quotes only apply during today's session).",
     )
+    parser.add_argument(
+        "--no-variant",
+        action="store_true",
+        help="Skip the option-filter variant selection (paper-only comparison, see analysis/optionselection/variants.py).",
+    )
     args = parser.parse_args()
     if not args.trade_date and skip_if_weekend("Option selection"):
         return
@@ -118,6 +126,7 @@ def main() -> None:
         target_pcts=target_pcts,  # type: ignore[arg-type]
         stop_loss_pct=stop_loss_pct,
         live_quotes=not args.no_live_quotes,
+        variant=not args.no_variant,
     )
     selection = result["selection"]
     print({

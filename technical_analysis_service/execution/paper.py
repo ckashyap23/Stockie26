@@ -41,6 +41,7 @@ def prepare_paper_signals(
     trade_date: date,
     symbol: str = "NIFTY",
     model_version: str = "cascade_v1",
+    variant_of: str | None = None,
 ) -> int:
     settings = get_settings()
     db = get_database_client(settings)
@@ -51,6 +52,7 @@ def prepare_paper_signals(
             symbol=symbol,
             model_version=model_version,
             paper_platform="STOCKIE",
+            variant_of=variant_of,
         )
     finally:
         db.close()

@@ -77,6 +77,27 @@ def main() -> None:
         **entry_result,
     })
 
+    # Step 2b — option-filter variant (paper-only comparison under its own model_version).
+    # Runs after the production entry and can never fail the job.
+    from technical_analysis_service.analysis.optionselection.variants import variant_model_version
+
+    variant_version = variant_model_version(model_version)
+    try:
+        variant_inserted = prepare_paper_signals(
+            trade_date=trade_date, symbol=symbol, model_version=variant_version, variant_of=model_version,
+        )
+        variant_entry = enter_due_paper_trades(
+            trade_date=trade_date,
+            symbol=symbol,
+            model_version=variant_version,
+            slippage_pct=args.slippage_pct,
+            max_stale_seconds=args.max_stale_seconds,
+        )
+        print({"step": "option_filter_variant", "model_version": variant_version,
+               "signals_inserted": variant_inserted, **variant_entry})
+    except Exception as exc:  # noqa: BLE001
+        print({"step": "option_filter_variant", "model_version": variant_version, "status": "failed", "reason": str(exc)})
+
     # Step 3 — BigDayStraddle: NO_POSITION prediction + big-day flag set -> buy an ATM straddle.
     # Independent of steps 1-2 (it only trades on days without a directional signal).
     try:
