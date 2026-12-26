@@ -17,8 +17,12 @@ What it does
        - output/backtest/NIFTY/production/NIFTY_prediction_summary.txt
      The latest unresolved day (n+1) is predicted; its actual_trade_label stays
      blank until the outcome lands on a later run.
-  2. Upserts every prediction row into the Supabase "NiftyPrediction" table
-     (durable across Render runs; the CSV/summary remain for the Flask dashboard).
+  2. Upserts into the Supabase "NiftyPrediction" table only the rows that change: the new day,
+     plus any stored row still waiting for its outcome (normally yesterday's), looking back at most
+     REFRESH_LOOKBACK_DAYS. Past rows keep what was predicted at the time. The cascade itself still
+     runs over the full history, and the CSV keeps every row.
+     Backfill is separate and explicit: pass --start/--end to rewrite that range (e.g. after a
+     strategy rule changes).
   3. Scores the 09:20 big-day flag for the latest row's trade day and stores it in
      "BigDayFlag" (analysis/bigday/flag.py). The prediction is not changed by it;
      paper entry reads both. A flag failure is reported and never fails the job.
@@ -28,8 +32,10 @@ record (and lets yesterday's pending row get its actual_trade_label filled in on
 the next run); the CSV/summary are kept for the local dashboard.
 
 Usage:
-    python scripts/daily_NIFTY/daily_nifty_prediction.py
+    python scripts/daily_NIFTY/daily_nifty_prediction.py                    # daily: new + pending rows
     python scripts/daily_NIFTY/daily_nifty_prediction.py --model-version cascade_v1
+    python -m technical_analysis_service.scripts.daily_NIFTY.daily_nifty_prediction \
+        --start 2024-01-01 --end 2026-12-31                                 # backfill a range
 """
 
 from __future__ import annotations
@@ -51,6 +57,10 @@ from technical_analysis_service.analysis.cascade.pipeline import DEFAULT_OUTPUT,
 from technical_analysis_service.common.config import get_settings
 from technical_analysis_service.data_manager.db.client_factory import get_database_client
 from technical_analysis_service.scripts.Common.schedule_guard import skip_if_weekend
+
+# The daily run rewrites at most this far back from the latest stored signal day, so one row that can
+# never be graded (e.g. missing candles) cannot drag the daily write back into history.
+REFRESH_LOOKBACK_DAYS = 14
 
 # Columns persisted to "NiftyPrediction" (everything the cascade CSV exposes).
 _DB_COLS = [
@@ -125,6 +135,42 @@ def _record_bigday_flag(db, latest: pd.Series, underlying: str) -> dict | None:
         return None
 
 
+def refresh_start(pending_min, stored_max, lookback_days: int = REFRESH_LOOKBACK_DAYS):
+    """First signal_date the daily run writes, from the stored table's state; None = write all.
+
+    pending_min: earliest stored signal_date still missing its outcome (None if none).
+    stored_max: latest stored signal_date (None if the table is empty).
+    """
+    if stored_max is None:
+        return None                                   # empty table: first run writes everything
+    stored_max = pd.Timestamp(stored_max)
+    floor = stored_max - pd.Timedelta(days=lookback_days)
+    if pending_min is not None:
+        return max(pd.Timestamp(pending_min), floor)
+    return stored_max + pd.Timedelta(days=1)          # nothing pending: only new days
+
+
+def rows_to_refresh(df: pd.DataFrame, start) -> pd.DataFrame:
+    if start is None:
+        return df
+    return df[pd.to_datetime(df["signal_date"]) >= pd.Timestamp(start)]
+
+
+def _stored_state(db, underlying: str, model_version: str):
+    with db.conn.cursor() as cur:
+        cur.execute("SELECT to_regclass(%s)", ('"NiftyPrediction"',))
+        if cur.fetchone()[0] is None:
+            return None, None
+        cur.execute(
+            """SELECT min(signal_date) FILTER (WHERE actual_trade_label IS NULL
+                                                OR actual_quality_label IS NULL),
+                      max(signal_date)
+               FROM "NiftyPrediction" WHERE symbol = %s AND model_version = %s""",
+            (underlying, model_version),
+        )
+        return cur.fetchone()
+
+
 def run_daily_nifty_prediction(
     underlying: str = "NIFTY",
     output_path: Path = DEFAULT_OUTPUT,
@@ -161,10 +207,17 @@ def run_daily_nifty_prediction(
                 "daily_nifty_prediction.py persists to Supabase only; "
                 "set the Supabase provider or pass --no-db."
             )
-        rows = _frame_to_rows(df, underlying, model_version)
         db = get_database_client(settings)
         db.connect()
         try:
+            to_write = df
+            if start is None and end is None:
+                pending_min, stored_max = _stored_state(db, underlying, model_version)
+                first = refresh_start(pending_min, stored_max)
+                to_write = rows_to_refresh(df, first)
+                print(f"  daily write: {len(to_write)} row(s) from "
+                      f"{'the start' if first is None else first.date()} (past rows are kept as stored)")
+            rows = _frame_to_rows(to_write, underlying, model_version)
             db_rows = db.upsert_nifty_predictions(rows)
             bigday_flag = _record_bigday_flag(db, latest, underlying)
         finally:

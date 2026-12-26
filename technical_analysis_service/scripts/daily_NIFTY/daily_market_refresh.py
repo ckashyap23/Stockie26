@@ -335,16 +335,13 @@ def main() -> None:
     print(result)
 
     # ── Chain: re-run prediction pipeline so actual_trade_label is graded ──────
-    # Use a 5-calendar-day lookback so at least 2 prior trading days are
-    # re-graded (covers the newly-arrived today OHLC resolving yesterday's label).
+    # Daily mode (no --start/--end): it writes the rows still waiting for their outcome (today's OHLC
+    # resolves yesterday's label) plus the new signal day, and leaves older rows as stored.
     import subprocess
-    pred_start = (end_date - timedelta(days=5)).isoformat()
-    pred_end   = end_date.isoformat()
-    print(f"\n-- Chaining prediction pipeline {pred_start} -> {pred_end} --")
+    print("\n-- Chaining prediction pipeline (new and pending rows) --")
     pred_proc = subprocess.run(
         [sys.executable,
-         "-m", "technical_analysis_service.scripts.daily_NIFTY.daily_nifty_prediction",
-         "--start", pred_start, "--end", pred_end],
+         "-m", "technical_analysis_service.scripts.daily_NIFTY.daily_nifty_prediction"],
         capture_output=True, text=True, cwd=str(service_output_dir()),
         env=child_environment(),
     )
