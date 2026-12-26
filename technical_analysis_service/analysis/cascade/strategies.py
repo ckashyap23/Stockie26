@@ -15,6 +15,12 @@ from technical_analysis_service.analysis.strategy_registry import get_strategy_r
 from .constants import CALL, PUT, FLAT
 
 
+# UptrendSelloffCall fires only when macro_risk_off (US 10Y anchor + crude and USD/INR residuals) is at or
+# below this: a hard sell-off under macro stress tends to continue rather than bounce. Backtest 2024-2026:
+# blocking its fires with the flag > 0 improved every year (2024 +0.85, 2025 +2.34, 2026 +1.24 NIFTY %).
+UPTREND_SELLOFF_MAX_MACRO_RISK_OFF = 0.0
+
+
 def _sig(mask: pd.Series, side: str) -> pd.Series:
     return pd.Series(np.where(mask.fillna(False), side, FLAT), index=mask.index)
 
@@ -55,6 +61,7 @@ def nifty_2026_call_put(df: pd.DataFrame) -> dict[str, pd.Series]:
     gap_atr = _numeric_col(df, "gap_open_atr")
     gap_pct = _numeric_col(df, "nifty_gap_pct")
     breadth = _numeric_col(df, "breadth_advance_decline_ratio")
+    macro_risk_off = _numeric_col(df, "macro_risk_off")
 
     selloff_atr = (close - open_915) / atr14.replace(0, np.nan)
     stretched_up = (z20 > 1.5) | (rsi5 > 75)
@@ -79,13 +86,15 @@ def nifty_2026_call_put(df: pd.DataFrame) -> dict[str, pd.Series]:
         ),
 
         # CALL strategy: UptrendSelloffCall. A broad, hard one-day sell-off inside an uptrend,
-        # closing near the day's low; buy the next open for the rebound.
+        # closing near the day's low, with no macro stress; buy the next open for the rebound.
+        # The macro flag only ever blocks: when it is missing, the other conditions decide.
         "strategy_UptrendSelloffCall_signal": _sig(
             (close > ma50)
             & (ma20_slope > 0)
             & ((close / open_915 - 1) <= -0.0045)
             & close_in_bottom_fifth
-            & (breadth < 0.5),
+            & (breadth < 0.5)
+            & (macro_risk_off.isna() | (macro_risk_off <= UPTREND_SELLOFF_MAX_MACRO_RISK_OFF)),
             CALL,
         ),
 

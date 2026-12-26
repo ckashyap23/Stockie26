@@ -42,6 +42,8 @@ ALTER TABLE "SignalFeatureDaily"
     ADD COLUMN IF NOT EXISTS usdinr_ret_5d_z double precision,
     ADD COLUMN IF NOT EXISTS fii_net_5d_z double precision,
     ADD COLUMN IF NOT EXISTS fii_idx_5d_z double precision,
+    ADD COLUMN IF NOT EXISTS crude_ret_5d_orth_z double precision,
+    ADD COLUMN IF NOT EXISTS usdinr_ret_5d_orth_z double precision,
     ADD COLUMN IF NOT EXISTS macro_risk_off double precision;
 """
 

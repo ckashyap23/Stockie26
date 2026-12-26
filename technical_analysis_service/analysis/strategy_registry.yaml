@@ -9,7 +9,7 @@ variants:
   UptrendSelloffCall:
     direction: CALL
     strategy_type: SIGNAL
-    definition: "CALL when close_1515 > ma50, ma20_slope > 0, the day closed at least 0.45% below open_915, close_1515 is in the bottom 20% of [low_day, high_day], and breadth_advance_decline_ratio < 0.5. Backtest 2024-2026 (5-min, target +0.6%, stop 0.6%): 34 fires, label precision 47%, +0.22% NIFTY per trade. Added 2026-12-11 for paper trading. Trade policy: target/stop from TARGET_PCT_EFFECTIVE / SL_PCT_EFFECTIVE in .env, time exit 15:15."
+    definition: "CALL when close_1515 > ma50, ma20_slope > 0, the day closed at least 0.45% below open_915, close_1515 is in the bottom 20% of [low_day, high_day], breadth_advance_decline_ratio < 0.5, and macro_risk_off <= 0 (no macro stress; when the flag is missing, the other conditions decide). Backtest 2024-2026 (5-min, target +0.6%, stop 0.6%): 34 fires, label precision 47%, +0.22% NIFTY per trade. Added 2026-12-11 for paper trading. Macro check added 2026-12-26: of the 25 live-history fires, blocking the 14 with macro_risk_off > 0 improved each year (2024 +0.85, 2025 +2.34, 2026 +1.24 NIFTY %). Trade policy: target/stop from TARGET_PCT_EFFECTIVE / SL_PCT_EFFECTIVE in .env, time exit 15:15."
 
   DowntrendBounceCall:
     direction: CALL

@@ -18,7 +18,14 @@ from technical_analysis_service.data_manager.macro_factor_loader import (
 )
 from technical_analysis_service.analysis.cascade.constants import CALL, FLAT, PUT
 from technical_analysis_service.analysis.cascade.engine import score_directional_label
-from technical_analysis_service.analysis.macro_features import calculate_macro_features
+from technical_analysis_service.analysis.macro_features import MACRO_WEIGHTS, _orthogonal_z, calculate_macro_features
+
+
+def _expected_composite(row) -> float:
+    parts = {"us10y": row["us10y_chg_5d_z"], "crude": row["crude_ret_5d_orth_z"],
+             "usdinr": row["usdinr_ret_5d_orth_z"]}
+    present = {k: v for k, v in parts.items() if pd.notna(v)}
+    return sum(MACRO_WEIGHTS[k] * v for k, v in present.items()) / sum(MACRO_WEIGHTS[k] for k in present)
 
 
 def _raw_macro_frame(rows: int = 70) -> pd.DataFrame:
@@ -52,12 +59,7 @@ def test_macro_features_use_five_sessions_and_renormalize_missing_component() ->
     assert pd.isna(latest["fii_net_1d_cr"])
     assert pd.isna(latest["fii_net_cr"])
     assert pd.isna(latest["fii_net_5d_cr"])
-    expected_composite = (
-        0.25 * latest["crude_ret_5d_z"]
-        + 0.50 * latest["us10y_chg_5d_z"]
-        + 0.25 * latest["usdinr_ret_5d_z"]
-    )
-    assert latest["macro_risk_off"] == pytest.approx(expected_composite)
+    assert latest["macro_risk_off"] == pytest.approx(_expected_composite(latest))
 
 
 def test_macro_windows_use_each_sources_non_missing_history() -> None:
@@ -166,12 +168,9 @@ def test_macro_composite_renormalizes_fixed_weights_when_input_missing() -> None
     raw.loc[len(raw) - 1, "crude_close"] = np.nan
 
     latest = calculate_macro_features(raw, trailing_window=120).iloc[-1]
-    expected = (
-        0.50 * latest["us10y_chg_5d_z"]
-        + 0.25 * latest["usdinr_ret_5d_z"]
-    ) / 0.75
 
-    assert latest["macro_risk_off"] == pytest.approx(expected)
+    assert pd.isna(latest["crude_ret_5d_orth_z"])
+    assert latest["macro_risk_off"] == pytest.approx(_expected_composite(latest))
 
 
 def test_macro_trailing_window_reads_environment(monkeypatch) -> None:
@@ -248,3 +247,34 @@ def test_missing_source_values_become_database_nulls() -> None:
     assert _none_if_missing(np.nan) is None
     assert _none_if_missing(pd.NA) is None
     assert _none_if_missing(4.2) == 4.2
+
+
+def _correlated(n: int = 400, seed: int = 7) -> tuple[pd.Series, pd.Series]:
+    rng = np.random.default_rng(seed)
+    anchor = pd.Series(rng.normal(size=n))
+    return anchor, 0.8 * anchor + 0.6 * pd.Series(rng.normal(size=n))
+
+
+def test_orthogonal_z_removes_what_the_anchor_explains() -> None:
+    anchor, target = _correlated()
+    assert target.corr(anchor) > 0.6
+    resid = _orthogonal_z(target, [anchor], window=120, min_periods=60)
+    late = resid.iloc[200:]
+    assert abs(late.corr(anchor.iloc[200:])) < 0.15       # the shared move is gone
+    assert 0.7 < late.std() < 1.3                         # what is left is still a z-score
+    assert resid.iloc[:60].isna().all()                   # needs min_periods of history first
+
+
+def test_orthogonal_z_is_point_in_time() -> None:
+    anchor, target = _correlated()
+    base = _orthogonal_z(target, [anchor], window=120, min_periods=60)
+    future = target.copy()
+    future.iloc[300:] = 50.0
+    changed = _orthogonal_z(future, [anchor], window=120, min_periods=60)
+    pd.testing.assert_series_equal(base.iloc[:300], changed.iloc[:300])
+
+
+def test_a_component_that_only_repeats_the_anchor_adds_nothing() -> None:
+    anchor, _ = _correlated()
+    resid = _orthogonal_z(2.0 * anchor + 1.0, [anchor], window=120, min_periods=60)
+    assert (resid.dropna().abs() < 1e-9).all() and resid.notna().sum() > 300   # scored, as zero

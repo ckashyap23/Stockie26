@@ -274,7 +274,8 @@ def _selloff_row(**overrides) -> dict:
     row = _base_row()
     # Uptrend, a 0.6% red day closing at 10% of the day's range, weak breadth.
     row.update({"ma50": 99.0, "ma20_slope": 0.01, "open_915": 101.0, "high_day": 101.2,
-                "low_day": 100.2, "close_1515": 100.3, "breadth_advance_decline_ratio": 0.4})
+                "low_day": 100.2, "close_1515": 100.3, "breadth_advance_decline_ratio": 0.4,
+                "macro_risk_off": -0.3})
     row.update(overrides)
     return row
 
@@ -292,9 +293,17 @@ def test_uptrend_selloff_call_needs_every_condition() -> None:
         {"low_day": 99.5},                                 # close not in the bottom 20% of the range
         {"breadth_advance_decline_ratio": 0.5},            # breadth not weak enough
         {"breadth_advance_decline_ratio": float("nan")},   # missing breadth never fires
+        {"macro_risk_off": 0.01},                          # macro stress: the sell-off tends to continue
     ]
     df = pd.DataFrame([_selloff_row(**m) for m in misses])
     assert (nifty_2026_call_put(df)["strategy_UptrendSelloffCall_signal"] == FLAT).all()
+
+
+def test_uptrend_selloff_call_fires_at_the_macro_threshold_and_when_the_flag_is_missing() -> None:
+    rows = [_selloff_row(macro_risk_off=0.0), _selloff_row(macro_risk_off=float("nan"))]
+    assert (nifty_2026_call_put(pd.DataFrame(rows))["strategy_UptrendSelloffCall_signal"] == CALL).all()
+    without_column = {k: v for k, v in _selloff_row().items() if k != "macro_risk_off"}
+    assert nifty_2026_call_put(pd.DataFrame([without_column]))["strategy_UptrendSelloffCall_signal"].iloc[0] == CALL
 
 
 def test_uptrend_selloff_call_is_a_production_signal() -> None:
