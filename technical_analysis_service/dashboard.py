@@ -1097,14 +1097,36 @@ def dataframe_table(
 
 
 def load_live_executed_trades() -> tuple[pd.DataFrame, str]:
+    """Production paper trades, plus the option-filter variant's own trades.
+
+    The variant (see analysis/optionselection/variants.py) is stored under its own
+    model_version and only places a trade when it picks a different contract, so its
+    rows are added here with a "selection" label instead of being mixed into production.
+    """
     try:
         from technical_analysis_service.backtest.vectorbt_trades.data_adapter import load_paper_executed_trades
 
-        return load_paper_executed_trades(
+        production = load_paper_executed_trades(
             underlying=NIFTY_SYMBOL, model_version=MODEL_VERSION, mode="paper",
-        ), ""
+        )
     except Exception as exc:
         return pd.DataFrame(), f"Could not load executed paper trades from Supabase: {exc}"
+    production = production.assign(selection="Production")
+    try:
+        from technical_analysis_service.analysis.optionselection.variants import (
+            MIN_PREV_SESSION_VOLUME, variant_model_version,
+        )
+
+        variant = load_paper_executed_trades(
+            underlying=NIFTY_SYMBOL, model_version=variant_model_version(MODEL_VERSION), mode="paper",
+        )
+    except Exception as exc:  # noqa: BLE001 - the variant never hides production trades
+        return production, f"Could not load option-filter variant trades: {exc}"
+    if variant.empty:
+        return production, ""
+    variant = variant.assign(selection=f"Variant: prev-day volume >= {MIN_PREV_SESSION_VOLUME:,}")
+    frames = [frame for frame in (production, variant) if not frame.empty]
+    return pd.concat(frames, ignore_index=True, sort=False), ""
 
 
 def _paper_trades_with_status(df: pd.DataFrame, status: str) -> pd.DataFrame:
@@ -1134,7 +1156,7 @@ def prepare_trades_ui_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     out["net_pnl_pct"] = (out["net_pnl"] / capital * 100).where(capital > 0)
 
     desired = [
-        "paper_trade_date", "trade_status", "direction",
+        "paper_trade_date", "trade_status", "selection", "direction",
         "prediction_strategy", "option_symbol",
         "quantity", "lot_count", "entry_price", "exit_price", "current_price",
         "target_1_price", "stop_loss_price", "entry_time", "exit_time", "exit_reason",
@@ -1145,6 +1167,7 @@ def prepare_trades_ui_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     return out.rename(columns={
         "paper_trade_date": "Trade Date",
         "trade_status": "Status",
+        "selection": "Selection",
         "direction": "Direction",
         "prediction_strategy": "Prediction Strategy",
         "option_symbol": "Option",

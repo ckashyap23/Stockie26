@@ -243,3 +243,38 @@ def test_news_score_is_shown_per_trade_date_and_blank_when_missing():
     assert shown["trade_date"] == "2026-11-12" and shown["news_score"] == "+0.16" and shown["news_direction"] == "positive"
     assert format_signal_row({"next_trade_date": date(2026, 1, 5), "effective_prediction": None})["news_score"] == ""
     assert format_signal_row({"news_score": -0.4337})["news_score"] == "-0.43"
+
+
+def _trade(symbol, status="OPEN"):
+    return {"paper_trade_date": "2026-12-28", "trade_status": status, "direction": "CALL",
+            "option_symbol": symbol, "quantity": 195, "entry_price": 450.0, "current_price": 460.0,
+            "exit_price": None, "gross_pnl": None, "total_charges": 60.0}
+
+
+def test_trades_page_lists_variant_trades_beside_production(monkeypatch):
+    from technical_analysis_service.backtest.vectorbt_trades import data_adapter
+
+    def fake_load(underlying, model_version, mode):
+        symbol = "NIFTY2711225000CE" if model_version.endswith("_vol50k") else "NIFTY2711925150CE"
+        return pd.DataFrame([_trade(symbol)])
+
+    monkeypatch.setattr(data_adapter, "load_paper_executed_trades", fake_load)
+    df, error = flask_app.load_live_executed_trades()
+    assert error == ""
+    assert list(df["selection"]) == ["Production", "Variant: prev-day volume >= 50,000"]
+    shown = flask_app.prepare_trades_ui_dataframe(df)
+    assert list(shown.columns[:3]) == ["Trade Date", "Status", "Selection"]
+
+
+def test_variant_load_failure_keeps_production_trades(monkeypatch):
+    from technical_analysis_service.backtest.vectorbt_trades import data_adapter
+
+    def fake_load(underlying, model_version, mode):
+        if model_version.endswith("_vol50k"):
+            raise RuntimeError("boom")
+        return pd.DataFrame([_trade("NIFTY2711925150CE")])
+
+    monkeypatch.setattr(data_adapter, "load_paper_executed_trades", fake_load)
+    df, error = flask_app.load_live_executed_trades()
+    assert list(df["option_symbol"]) == ["NIFTY2711925150CE"]
+    assert "variant" in error
