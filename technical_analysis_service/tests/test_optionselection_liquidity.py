@@ -79,10 +79,14 @@ def test_previous_session_volume_replaces_opening_volume():
     assert "volume missing or zero" in feats["NIFTY2711925450CE"].rejection_reasons
 
 
-def test_volume_alone_is_not_enough_today_the_opening_spread_still_fails(monkeypatch):
+def test_on_the_opening_snapshot_only_the_7_day_expiry_has_a_tight_spread(monkeypatch):
+    # Without a live quote, the 2-week expiries still have wide opening spreads; only the
+    # most traded contract, the 29 Dec expiry 7 days out, is tight enough at 09:15.
     result, diag = _select(monkeypatch)
     assert diag["liquidity_session"] == "2026-12-21"
-    assert result.no_trade_reason == "No candidates passed base filters"
+    leg = result.selected_strategy.legs[0]
+    assert leg.contract.expiry == "2026-12-29" and leg.features.days_to_expiry == 7
+    assert leg.features.spread_pct <= 0.05
 
 
 def test_previous_session_volume_plus_live_spread_selects_a_call(monkeypatch):
@@ -102,7 +106,29 @@ def test_live_quote_failure_falls_back_to_the_snapshot(monkeypatch):
 
     result, diag = _select(monkeypatch, fetch=boom)
     assert diag["live_quotes_refreshed"] == 0
-    assert result.no_trade_reason == "No candidates passed base filters"
+    # Falls back to the stored snapshot, so it picks what the snapshot alone allows.
+    assert result.selected_strategy.legs[0].contract.expiry == "2026-12-29"
+
+
+def test_live_quotes_pick_the_farthest_expiry_within_two_weeks(monkeypatch):
+    result, _ = _select(monkeypatch, fetch=_tight_quotes)
+    leg = result.selected_strategy.legs[0]
+    assert 7 <= leg.features.days_to_expiry <= 15
+    assert leg.contract.expiry == "2027-01-05"  # 14 days out; 12 Jan (21 days) is too far
+
+
+def test_untraded_contract_is_never_tradeable():
+    # 2026-12-28 picked NIFTY2711925150CE, which had no volume and no open interest the
+    # session before: the -20/-20 penalties left it exactly on the pass mark.
+    base = _contracts()[0]
+    from dataclasses import replace
+    dead = replace(base, volume=0, open_interest=0, liquidity_basis="prev_session")
+    f = compute_option_features_for_chain([dead], SPOT, TRADE_DATE, DATA["iv_history"])[dead.tradingsymbol]
+    assert not f.is_tradeable
+    assert "no volume in the previous session" in f.rejection_reasons
+    assert "no open interest" in f.rejection_reasons
+    no_oi = replace(base, volume=1000, open_interest=0, liquidity_basis="prev_session")
+    assert not compute_option_features_for_chain([no_oi], SPOT, TRADE_DATE, DATA["iv_history"])[no_oi.tradingsymbol].is_tradeable
 
 
 def test_no_stored_session_does_not_judge_volume():

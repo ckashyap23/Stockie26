@@ -173,6 +173,14 @@ def _is_tradeable(
         ok = False
     if contract.iv is None:
         ok = False
+    # A contract nobody traded or held in the previous session is never tradeable, whatever
+    # its score: its last price is stale and a real order may not fill.
+    if contract.liquidity_basis != "unavailable" and (contract.volume is None or contract.volume <= 0):
+        ok = False
+        rejection_reasons.append("no volume in the previous session")
+    if contract.open_interest is None or contract.open_interest <= 0:
+        ok = False
+        rejection_reasons.append("no open interest")
     if is_iv_outlier:
         rejection_reasons.append("iv outlier")
     return ok

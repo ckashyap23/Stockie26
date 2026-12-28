@@ -9,12 +9,13 @@ from .schema import OptionBias, OptionSelectionResult, OptionStrategyCandidate
 from .scoring import score_option_candidate
 from .strategy_builder import build_strategy_candidates
 from .strategy_rules import choose_option_strategy_type
+from .candidate_filter import PREFERRED_LONG_MAX_DTE
 from technical_analysis_service.execution.cascade import DEFAULT_OPTION_DELTA
 from technical_analysis_service.analysis.prediction.schema import UnderlyingView
 
 MIN_UNDERLYING_SCORE = 65
 MIN_CANDIDATE_SCORE = 65
-PREFERRED_LONG_DTE = 21
+PREFERRED_LONG_DTE = PREFERRED_LONG_MAX_DTE  # farthest expiry in the long window
 PREFERRED_LONG_DELTA = 0.58
 
 

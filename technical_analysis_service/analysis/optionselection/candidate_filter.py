@@ -5,8 +5,11 @@ from technical_analysis_service.execution.cascade import DEFAULT_OPTION_DELTA
 
 from .schema import OptionContract, OptionFeatures
 
-PREFERRED_LONG_MIN_DTE = 14
-PREFERRED_LONG_MAX_DTE = 28
+# Long options: at most about two weeks out, where weekly NIFTY options still trade.
+# The minimum is 7 so a weekly expiry is always in range (from a Wednesday the next
+# two are 6 and 13 days out). The selector prefers the farthest one in range.
+PREFERRED_LONG_MIN_DTE = 7
+PREFERRED_LONG_MAX_DTE = 15
 PREFERRED_SPREAD_MIN_DTE = 7
 PREFERRED_SPREAD_MAX_DTE = 30
 MAX_LONG_OPTION_SPREAD_PCT = 0.05
