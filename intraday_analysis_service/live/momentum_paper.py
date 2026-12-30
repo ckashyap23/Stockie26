@@ -7,6 +7,8 @@
 plan   Reads the day's daily prediction and the first six 5-minute candles (09:15-09:40), and writes
        the day's row whatever the outcome. The day is PLANNED only when:
          - the daily prediction is NO_POSITION,
+         - it is not a big-day straddle day (the BigDayFlag is scored and set), so the strategy trades
+           only on days with no daily trade at all, which limits the day's exposure,
          - it is not a NIFTY option expiry day,
          - |morning move| >= 0.25%, where morning move = close of the 09:40 candle / previous official close - 1.
        Direction: CALL if the morning move is up, PUT if down.
@@ -63,12 +65,14 @@ def morning_read(candles: pd.DataFrame, prev_close: float | None) -> MorningRead
 
 
 def decide(prediction: str | None, is_expiry: bool, move_pct: float | None,
-           threshold: float = THRESHOLD_PCT) -> tuple[str, str | None, str]:
-    """(status, direction, reason)."""
+           threshold: float = THRESHOLD_PCT, straddle_day: bool = False) -> tuple[str, str | None, str]:
+    """(status, direction, reason). straddle_day: the big-day flag is set, so the daily straddle trades."""
     if prediction is None:
         return "SKIPPED_NO_PREDICTION", None, "no daily prediction for today"
     if prediction != "NO_POSITION":
         return "SKIPPED_PREDICTION", None, f"daily prediction is {prediction}"
+    if straddle_day:
+        return "SKIPPED_STRADDLE", None, "big-day flag set: the daily straddle trades today"
     if is_expiry:
         return "SKIPPED_EXPIRY", None, "NIFTY option expiry day"
     if move_pct is None:
@@ -119,12 +123,13 @@ def plan(store: Store, market: KiteMarket, day: date, now: datetime) -> dict:
     expiry = is_expiry_day(instruments, day)
     prev_close = store.prev_close(day)
     read = morning_read(market.candles_5m(day, time(9, 45)), prev_close)
-    fields = dict(prediction=prediction, is_expiry_day=expiry, bigday_flagged=store.bigday_flagged(day),
+    flagged = store.bigday_flagged(day)
+    fields = dict(prediction=prediction, is_expiry_day=expiry, bigday_flagged=flagged,
                   prev_close=prev_close, threshold_pct=THRESHOLD_PCT)
     if read is None:
         store.save(STRATEGY, day, status="NO_DATA", reason="morning 5-minute candles incomplete", **fields)
         return dict(step="plan", status="NO_DATA")
-    status, side, reason = decide(prediction, expiry, read.move_pct)
+    status, side, reason = decide(prediction, expiry, read.move_pct, straddle_day=flagged is True)
     store.save(STRATEGY, day, status=status, reason=reason, direction=side, day_open=read.day_open,
                price_0945=read.price_0945, morning_move_pct=read.move_pct, range_30m_pct=read.range_pct, **fields)
     return dict(step="plan", status=status, direction=side, morning_move_pct=read.move_pct, reason=reason)

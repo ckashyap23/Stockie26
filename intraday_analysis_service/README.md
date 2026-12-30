@@ -133,7 +133,7 @@ not it trades.
 
 | Time | Step | What it does |
 |---|---|---|
-| 09:46 | `plan` | Reads the daily prediction, today's 5-minute candles 09:15–09:40 (from Kite), the previous official close and the option expiries. It plans a trade only on NO_POSITION days that are not NIFTY expiry days and where the morning move is at least 0.25%: CALL if up, PUT if down. |
+| 09:46 | `plan` | Reads the daily prediction, today's 5-minute candles 09:15–09:40 (from Kite), the previous official close and the option expiries. It plans a trade only on days with no daily trade (NO_POSITION and no big-day straddle, so the BigDayFlag is not set) that are not NIFTY expiry days and where the morning move is at least 0.25%: CALL if up, PUT if down. |
 | 14:45 | `enter` | Checks the morning move still holds: NIFTY above today's open for a CALL, below it for a PUT. If it does, buys one lot of the at-the-money option on the nearest expiry after today, at the live ask; if not, records the day as `SKIPPED_REVERSED` with the 14:45 spot. The entry window closes at 14:55. |
 | 15:15 | `exit` | Forced exit at the live bid; there is no target or stop. Records the NIFTY move, the option return and the gross P&L, then the charges and net P&L (below). |
 | any time | `charges` | Records the charges and net P&L of a closed day whose charges are missing or failed (a retry, or a backfill with `--date`). Not scheduled. |

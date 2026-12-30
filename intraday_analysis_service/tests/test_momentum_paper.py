@@ -24,8 +24,9 @@ def instruments(expiry=date(2026, 12, 22)):
 
 
 class FakeStore:
-    def __init__(self, prediction="NO_POSITION", prev_close=26100.0, insts=None, row=None):
+    def __init__(self, prediction="NO_POSITION", prev_close=26100.0, insts=None, row=None, flagged=False):
         self._prediction, self._prev, self._insts = prediction, prev_close, insts if insts is not None else instruments()
+        self._flagged = flagged
         self.row = row
 
     def get(self, strategy, day):
@@ -44,7 +45,7 @@ class FakeStore:
         return self._insts
 
     def bigday_flagged(self, day):
-        return True
+        return self._flagged
 
 
 class FakeMarket:
@@ -113,7 +114,7 @@ def test_full_day_plan_enter_exit():
     store, market = FakeStore(), FakeMarket()
     r = mp.plan(store, market, DAY, at(9, 46))
     assert r["status"] == "PLANNED" and store.row["direction"] == "PUT"
-    assert store.row["is_expiry_day"] is False and store.row["bigday_flagged"] is True
+    assert store.row["is_expiry_day"] is False and store.row["bigday_flagged"] is False
 
     r = mp.enter(store, market, DAY, at(14, 45, 5))
     assert r["status"] == "OPEN"
@@ -239,3 +240,17 @@ def test_a_holding_morning_move_is_entered():
     store = FakeStore(row=dict(status="PLANNED", direction="CALL", day_open=25900.0))
     r = mp.enter(store, FakeMarket(spot=25930.0), DAY, at(14, 45, 1))
     assert r["status"] == "OPEN" and store.row["option_symbol"] == "NIFTY26D2225950CE"
+
+
+# --- no intraday trade on a big-day straddle day ------------------------------------------------------
+
+def test_decide_skips_a_straddle_day():
+    assert mp.decide("NO_POSITION", False, 0.99, straddle_day=True)[:2] == ("SKIPPED_STRADDLE", None)
+    assert mp.decide("CALL", False, 0.99, straddle_day=True)[0] == "SKIPPED_PREDICTION"
+
+
+@pytest.mark.parametrize("flagged,status", [(True, "SKIPPED_STRADDLE"), (False, "PLANNED"), (None, "PLANNED")])
+def test_plan_skips_only_a_scored_and_set_flag(flagged, status):
+    store = FakeStore(flagged=flagged)   # None: no scored flag row, so no straddle is taken either
+    assert mp.plan(store, FakeMarket(), DAY, at(9, 46))["status"] == status
+    assert store.row["bigday_flagged"] is flagged
