@@ -21,8 +21,13 @@ def load_paper_executed_trades(
     mode: str = "paper",
     start_date: date | None = None,
     end_date: date | None = None,
+    as_traded: bool = False,
 ) -> pd.DataFrame:
     """Load actual executed paper trades from PaperExecutionSignal + PaperTradeResult.
+
+    By default the trades are re-levelled and re-sized under the current env policy, for
+    the VectorBT replay. as_traded=True keeps what was actually traded instead: the stored
+    quantity, target and stop (a straddle leg has neither), for display.
 
     Returns CLOSED trades (with entry + exit fills) and OPEN trades (entry only).
     Filtered by paper_trade_date (the date the trade was physically entered).
@@ -66,7 +71,11 @@ def load_paper_executed_trades(
                 s.planned_entry_price,
                 s.entry_underlying_price,
                 s.entry_option_delta,
+                s.strategy_leg,
+                s.target_1_price AS stored_target_price,
+                s.stop_loss_price AS stored_stop_price,
                 r.entry_price,
+                r.current_price,
                 r.entry_time,
                 r.exit_price,
                 r.exit_time,
@@ -112,7 +121,25 @@ def load_paper_executed_trades(
         lambda row: f"{row['paper_trade_date']}_{int(row['option_token'])}",
         axis=1,
     )
-    return apply_current_policy_levels(df)
+    return as_traded_levels(df) if as_traded else apply_current_policy_levels(df)
+
+
+def as_traded_levels(trades: pd.DataFrame) -> pd.DataFrame:
+    """P&L on the stored quantity, with the stored target and stop."""
+    out = trades.copy()
+    quantity = pd.to_numeric(out["quantity"], errors="coerce")
+    lot_size = pd.to_numeric(out.get("lot_size"), errors="coerce")
+    out["lot_count"] = (quantity / lot_size).where(lot_size > 0)
+    out["target_1_price"] = pd.to_numeric(out["stored_target_price"], errors="coerce")
+    out["stop_loss_price"] = pd.to_numeric(out["stored_stop_price"], errors="coerce")
+    entry = pd.to_numeric(out["entry_price"], errors="coerce")
+    pnl_points = pd.to_numeric(out.get("pnl_points"), errors="coerce")
+    out["gross_pnl"] = pnl_points * quantity
+    charges = pd.to_numeric(out.get("total_charges"), errors="coerce").fillna(0)
+    out["net_pnl"] = out["gross_pnl"] - charges
+    capital = entry * quantity
+    out["net_pnl_pct"] = (out["net_pnl"] / capital * 100).where(capital > 0)
+    return out.drop(columns=["stored_target_price", "stored_stop_price"])
 
 
 def apply_current_policy_levels(trades: pd.DataFrame) -> pd.DataFrame:

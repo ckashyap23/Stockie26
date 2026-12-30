@@ -254,7 +254,7 @@ def _trade(symbol, status="OPEN"):
 def test_trades_page_lists_variant_trades_beside_production(monkeypatch):
     from technical_analysis_service.backtest.vectorbt_trades import data_adapter
 
-    def fake_load(underlying, model_version, mode):
+    def fake_load(underlying, model_version, mode, as_traded=False):
         symbol = "NIFTY2711225000CE" if model_version.endswith("_vol50k") else "NIFTY2711925150CE"
         return pd.DataFrame([_trade(symbol)])
 
@@ -269,7 +269,7 @@ def test_trades_page_lists_variant_trades_beside_production(monkeypatch):
 def test_variant_load_failure_keeps_production_trades(monkeypatch):
     from technical_analysis_service.backtest.vectorbt_trades import data_adapter
 
-    def fake_load(underlying, model_version, mode):
+    def fake_load(underlying, model_version, mode, as_traded=False):
         if model_version.endswith("_vol50k"):
             raise RuntimeError("boom")
         return pd.DataFrame([_trade("NIFTY2711925150CE")])
@@ -278,3 +278,32 @@ def test_variant_load_failure_keeps_production_trades(monkeypatch):
     df, error = flask_app.load_live_executed_trades()
     assert list(df["option_symbol"]) == ["NIFTY2711925150CE"]
     assert "variant" in error
+
+
+def test_tables_show_times_in_ist_even_after_columns_are_renamed():
+    df = pd.DataFrame({
+        "Entry Time": ["2026-12-30 03:57:36+00:00", None],
+        "exit_time": ["2026-12-30 09:40:16+00:00", "2026-12-30 15:10:00"],  # naive = already IST
+        "Trade Date": ["2026-12-30", "2026-12-30"],
+    })
+    html = flask_app.df_to_html(df)
+    assert "2026-12-30 09:27:36 IST" in html
+    assert "2026-12-30 15:10:16 IST" in html
+    assert "2026-12-30 15:10:00 IST" in html
+    assert "03:57:36" not in html and "+00:00" not in html
+
+
+def test_straddle_legs_show_the_quantity_traded_and_no_stop():
+    from technical_analysis_service.backtest.vectorbt_trades.data_adapter import as_traded_levels
+
+    # 2026-12-30: both legs bought 260 (4 lots of 65), no target or stop on either leg.
+    legs = pd.DataFrame([
+        {"quantity": 260, "lot_size": 65, "entry_price": 195.80, "pnl_points": -151.65,
+         "total_charges": 92.65, "stored_target_price": None, "stored_stop_price": None},
+        {"quantity": 260, "lot_size": 65, "entry_price": 120.00, "pnl_points": 269.65,
+         "total_charges": 255.87, "stored_target_price": None, "stored_stop_price": None},
+    ])
+    out = as_traded_levels(legs)
+    assert list(out["lot_count"]) == [4, 4]
+    assert list(out["gross_pnl"].round(2)) == [-39429.0, 70109.0]
+    assert out["stop_loss_price"].isna().all() and out["target_1_price"].isna().all()

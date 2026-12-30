@@ -1107,7 +1107,7 @@ def load_live_executed_trades() -> tuple[pd.DataFrame, str]:
         from technical_analysis_service.backtest.vectorbt_trades.data_adapter import load_paper_executed_trades
 
         production = load_paper_executed_trades(
-            underlying=NIFTY_SYMBOL, model_version=MODEL_VERSION, mode="paper",
+            underlying=NIFTY_SYMBOL, model_version=MODEL_VERSION, mode="paper", as_traded=True,
         )
     except Exception as exc:
         return pd.DataFrame(), f"Could not load executed paper trades from Supabase: {exc}"
@@ -1119,6 +1119,7 @@ def load_live_executed_trades() -> tuple[pd.DataFrame, str]:
 
         variant = load_paper_executed_trades(
             underlying=NIFTY_SYMBOL, model_version=variant_model_version(MODEL_VERSION), mode="paper",
+            as_traded=True,
         )
     except Exception as exc:  # noqa: BLE001 - the variant never hides production trades
         return production, f"Could not load option-filter variant trades: {exc}"
@@ -1217,17 +1218,43 @@ def _inject_th_tooltips(html: str, tooltips: dict[str, str]) -> str:
     return re.sub(r'<th((?:\s[^>]*)?)>([^<]+)', _replace, html)
 
 
+DISPLAY_TIMEZONE = "Asia/Kolkata"
+
+
+def _is_time_column(name: str) -> bool:
+    lower = str(name).lower()
+    return lower.endswith("_time") or lower.endswith(" time") or lower == "time" or "timestamp" in lower
+
+
+def _to_ist_text(values: pd.Series, timezone: str = DISPLAY_TIMEZONE) -> pd.Series:
+    """Times with a zone (the DB stores UTC) are converted to IST; times without one are
+    already IST in this project and are only formatted. Anything unparseable is kept."""
+    def one(value):
+        if value is None or (isinstance(value, float) and pd.isna(value)) or value is pd.NaT:
+            return value
+        try:
+            ts = pd.Timestamp(value)
+        except (ValueError, TypeError):
+            return str(value)
+        if pd.isna(ts):
+            return str(value)
+        if ts.tzinfo is not None:
+            ts = ts.tz_convert(timezone)
+        return ts.strftime("%Y-%m-%d %H:%M:%S IST")
+
+    return values.map(one)
+
+
 def df_to_html(df: pd.DataFrame, timezone: str | None = None) -> str:
+    """Every table shows times in IST; timezone only overrides which zone."""
     if df.empty:
         return ""
     display = prepare_ui_dataframe(df)
+    zone = timezone or DISPLAY_TIMEZONE
     for col in display.columns:
-        col_lower = col.lower()
-        if timezone and (col_lower.endswith("_time") or "timestamp" in col_lower):
-            parsed = pd.to_datetime(display[col], errors="coerce", utc=True)
-            converted = parsed.dt.tz_convert(timezone)
-            formatted = converted.dt.strftime("%Y-%m-%d %H:%M:%S IST")
-            display[col] = formatted.where(parsed.notna(), display[col].astype(str))
+        col_lower = str(col).lower()
+        if _is_time_column(col):
+            display[col] = _to_ist_text(display[col], zone)
         elif "date" in col_lower or "time" in col_lower:
             display[col] = display[col].astype(str)
     return display.to_html(index=False, classes="data-table", border=0, escape=True)
