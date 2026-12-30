@@ -42,7 +42,13 @@ def create_app(*, job_store: JobStore | None = None):
     def authenticate_service():
         # Fails closed: with no key configured every route except /health is refused, unless the operator
         # explicitly opts out for trusted local use (TECHNICAL_ANALYSIS_ALLOW_UNAUTHENTICATED=1).
+        # The read-only trade page under /view is open by design: the morning email links to it
+        # and it has no actions (see trade_viewer.py). GET only.
+        from .trade_viewer import is_viewer_path
+
         if request.path == "/health" or _truthy(os.getenv("TECHNICAL_ANALYSIS_ALLOW_UNAUTHENTICATED")):
+            return None
+        if request.method in ("GET", "HEAD") and is_viewer_path(request.path):
             return None
         key = os.getenv("TECHNICAL_ANALYSIS_API_KEY", "")
         if not key:

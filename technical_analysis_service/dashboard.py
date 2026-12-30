@@ -1074,7 +1074,7 @@ def vectorbt_trade_table(
         df = pd.read_csv(path)
     except Exception as exc:
         return PageTable(title=title, path=path, html="", rows=0, empty_message=f"Could not read CSV: {exc}")
-    display = prepare_vectorbt_replay_dataframe(df)
+    display = newest_first(prepare_vectorbt_replay_dataframe(df))
     return PageTable(
         title=title, path=path,
         html=df_to_html(display.head(limit), timezone=timezone), rows=len(df),
@@ -1134,7 +1134,17 @@ def _paper_trades_with_status(df: pd.DataFrame, status: str) -> pd.DataFrame:
     status_col = "trade_status" if "trade_status" in df.columns else "Status"
     if df.empty or status_col not in df.columns:
         return df.iloc[0:0].copy()
-    return df[df[status_col] == status].reset_index(drop=True)
+    return newest_first(df[df[status_col] == status])
+
+
+def newest_first(df: pd.DataFrame) -> pd.DataFrame:
+    """Most recent trade first: by trade date, then entry time (both descending)."""
+    keys = [c for c in ("Trade Date", "Entry Time", "paper_trade_date", "entry_time") if c in df.columns]
+    if df.empty or not keys:
+        return df.reset_index(drop=True)
+    order = pd.DataFrame({k: pd.to_datetime(df[k], errors="coerce", utc=True) for k in keys}, index=df.index)
+    order = order.sort_values(keys, ascending=False, na_position="last", kind="stable")
+    return df.loc[order.index].reset_index(drop=True)
 
 
 def prepare_trades_ui_dataframe(df: pd.DataFrame) -> pd.DataFrame:
@@ -2970,3 +2980,9 @@ PAGE_TEMPLATE = r"""
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=5000, debug=False, use_reloader=False)
+
+
+# Read-only page of one day's trades, linked from the morning email (/view/day/<date>).
+from technical_analysis_service.trade_viewer import register_viewer as _register_viewer  # noqa: E402
+
+_register_viewer(app)

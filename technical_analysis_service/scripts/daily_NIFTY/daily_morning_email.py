@@ -1,14 +1,17 @@
-"""Morning email: trade date, NIFTY prediction and overall news score in the subject; option and paper-trade details in the body;
-the news service's article-level scores (every article, its Gemini score and its seed) attached as a CSV.
+"""Morning email, kept short: subject "<trade date> | <prediction>"; the body has the trade date, the prediction, the news
+score, a link to the day's trades (CALL / PUT and straddle days) and a note on the two attached news CSVs (every scored
+article with its Gemini score and seed, and every headline left out of the score).
 
 Runs as the `morning-email` job (09:32 IST, after prediction at 09:24 and paper entry at 09:27). It never fails the morning on missing
-pieces: a missing news score, paper trade or attachment is reported inside the email instead.
+pieces: a missing news score or attachment is reported inside the email instead.
 
     python -m technical_analysis_service.scripts.daily_NIFTY.daily_morning_email [--trade-date YYYY-MM-DD] [--dry-run]
 
 Environment: EMAIL_PROVIDER, RESEND_API_KEY, EMAIL_FROM, NOTIFY_EMAIL_TO (see common/mailer.py); NEWS_SERVICE_URL and NEWS_API_KEY
 (the news service's base URL and one of its API_KEYS) for the attachment. On Railway use the private address, for example
 http://<news-service-name>.railway.internal:8080.
+TRADES_VIEW_URL: the service's public base URL (for example https://<service>.up.railway.app); when set, CALL / PUT
+and straddle days link to the read-only page of that day's trades, /view/day/<trade date>.
 """
 from __future__ import annotations
 
@@ -47,13 +50,6 @@ def _signed(value) -> str:
         return "n/a"
 
 
-def _pct(value) -> str:
-    try:
-        return f"{float(value) * 100:.2f}% NIFTY move"
-    except (TypeError, ValueError):
-        return "-"
-
-
 def _is_straddle_leg(trade: dict) -> bool:
     return (trade.get("strategy_leg") or "SINGLE").upper() != "SINGLE"
 
@@ -62,75 +58,21 @@ def _status(trade: dict) -> str:
     return (trade.get("trade_status") or trade.get("signal_status") or "-").upper()
 
 
-def bigday_lines(direction: str, flag: dict | None, legs: list[dict]) -> list[str]:
-    """The big-day flag and, on a NO_POSITION day with the flag set, the straddle's two legs."""
-    lines = ["", "Big-day flag (09:20 read: will NIFTY move 0.6% from the open either way?)"]
-    if not flag:
-        return lines + ["  Not scored for this date (the prediction job records it; check its log)."]
-    if (flag.get("status") or "").upper() != "SCORED":
-        missing = flag.get("missing_inputs") or "-"
-        return lines + [f"  Not scored: missing inputs ({missing}). No straddle."]
-    state = "ON" if flag.get("flagged") else "off"
-    lines.append(f"  {state}: score {_num(flag.get('score'), 3)} vs threshold {_num(flag.get('threshold'), 3)}")
-    if not flag.get("flagged"):
-        return lines
-    if not legs:
-        return lines + ["  Straddle: none found yet (paper entry may have failed or still be pending)."]
-    lines += ["", "Big-day straddle (buy the at-the-money CALL and PUT; both exit at 15:10, no target or stop)"]
-    total = 0.0
-    for leg in sorted(legs, key=lambda t: t.get("strategy_leg") or ""):
-        price = leg.get("entry_price") or leg.get("planned_entry_price")
-        try:
-            quantity, lot_size = int(leg.get("quantity")), int(leg.get("lot_size"))
-            size = f"{quantity // lot_size} lots x {lot_size} = {quantity} units"
-            amount = float(quantity) * float(price)
-            total += amount if _status(leg) != "FAILED" else 0.0
-            amount_text = f"Rs {amount:,.2f}"
-        except (TypeError, ValueError, ZeroDivisionError):
-            size, amount_text = "-", "-"
-        lines.append(f"  {leg.get('strategy_leg')} [{_status(leg)}]  {leg.get('option_symbol') or '-'}  "
-                     f"{size}  entry {_num(price)}  amount {amount_text}")
-    if any(_status(leg) == "FAILED" for leg in legs):
-        lines.append("  Entry failed: neither leg was bought.")
-    else:
-        lines.append(f"  Total premium: Rs {total:,.2f}")
-    return lines
-
-
-def variant_lines(summary: dict, variant: dict | None) -> list[str]:
-    """One line on the option-filter variant (paper-only comparison, its own model_version)."""
-    from technical_analysis_service.analysis.optionselection.variants import MIN_PREV_SESSION_VOLUME
-
-    head = f"Option filter test (previous-day volume >= {MIN_PREV_SESSION_VOLUME:,}): "
-    if not variant or not variant.get("selection"):
-        return ["", head + "not run for this date."]
-    selection = variant["selection"]
-    symbol = selection.get("primary_buy_symbol")
-    if not symbol:
-        return ["", head + f"no trade ({selection.get('no_trade_reason') or 'no candidate'})."]
-    if symbol == summary.get("option_instrument"):
-        return ["", head + "same contract as above, no separate trade."]
-    trades = variant.get("trades") or []
-    if not trades:
-        return ["", head + f"picked {symbol}; paper trade not found yet."]
-    trade = trades[0]
-    price = trade.get("entry_price") or trade.get("planned_entry_price")
-    return ["", head + f"picked {symbol} [{_status(trade)}] entry {_num(price)}."]
-
-
 def build_message(
     trade_date: date,
     symbol: str,
     summary: dict,
     trades: list[dict],
     attachment_note: str,
-    bigday: dict | None = None,
-    variant: dict | None = None,
+    view_url: str | None = None,
 ) -> tuple[str, str, str]:
-    """Return (subject, plain text, html). Pure function: all data comes in as arguments."""
+    """Return (subject, plain text, html). Pure function: all data comes in as arguments.
+
+    view_url is the public base URL of the service (TRADES_VIEW_URL); when set, a CALL / PUT or
+    straddle day gets a link to the read-only page of that day's trades.
+    """
     direction = (summary.get("direction") or "").upper() if summary else ""
     legs = [t for t in trades if _is_straddle_leg(t)]
-    trades = [t for t in trades if not _is_straddle_leg(t)]
     if not summary:
         label = "NO PREDICTION"
     elif direction in TRADE_DIRECTIONS:
@@ -139,100 +81,36 @@ def build_message(
         label = "STRADDLE"
     else:
         label = "NO TRADE"
-    news = summary.get("news_score") if summary else None
-    news_text = _signed(news) + (f" ({summary['news_direction']})" if summary and news is not None and summary.get("news_direction") else "")
-    subject = f"Stockie {trade_date.isoformat()} | {symbol} {label} | News {_signed(news)}"
+    subject = f"{trade_date.isoformat()} | {label}"
 
-    lines = [f"{symbol}  trade date {trade_date.isoformat()}"]
-    if not summary:
-        lines += ["", "No prediction row exists for this trade date yet. Check the prediction job."]
-    else:
-        lines.append(f"Signal date: {summary.get('signal_date') or '-'}")
-        lines.append(f"Prediction: {label}" + (f"  (strategy: {summary['selected_strategy']})" if summary.get("selected_strategy") else ""))
-        confidence = summary.get("news_confidence")
-        lines.append(f"News score: {news_text}" + (f", confidence {_num(confidence)}" if confidence is not None else ""))
-        if news is None:
-            lines.append("  (the 08:30 news run has not published a score for this date)")
-        lines.append(f"Signal strength: {_num(summary.get('strength_score'))}")
-        if direction in TRADE_DIRECTIONS:
-            lines += [
-                "",
-                "Selected option",
-                f"  Instrument: {summary.get('option_instrument') or '-'}",
-                f"  Type / strike / expiry: {summary.get('option_type') or '-'} / {summary.get('strike') or '-'} / {summary.get('expiry') or '-'}",
-                f"  Reference entry price: {_num(summary.get('entry_ref_price'))}",
-            ]
-            if not summary.get("option_instrument") and summary.get("no_trade_reason"):
-                lines.append(f"  Option selection found no trade: {summary['no_trade_reason']}")
-            if not trades:
-                lines += ["", "Paper trade: none found yet (paper entry may have failed or still be pending)."]
-            for trade in trades:
-                unit_price = trade.get("entry_price") or trade.get("planned_entry_price")
-                quantity = trade.get("quantity")
-                lot_size = trade.get("lot_size")
-                try:
-                    lots = f"{int(quantity) // int(lot_size)} lots x {int(lot_size)} = {int(quantity)} units"
-                    amount = f"Rs {float(quantity) * float(unit_price):,.2f}"
-                except (TypeError, ValueError, ZeroDivisionError):
-                    lots, amount = "-", "-"
-                lines += [
-                    "",
-                    f"Paper trade [{trade.get('trade_status') or trade.get('signal_status') or '-'}]  {trade.get('option_symbol') or ''}",
-                    f"  Size: {lots}",
-                    f"  Entry price: {_num(unit_price)}    Amount (premium): {amount}",
-                    f"  Target: {_num(trade.get('target_1_price'))}  ({_pct(trade.get('target_1_pct'))})",
-                    f"  Stop loss: {_num(trade.get('stop_loss_price'))}  ({_pct(trade.get('stop_loss_pct'))})",
-                ]
-            lines += variant_lines(summary, variant)
-        else:
-            reason = summary.get("no_trade_reason")
-            lines += ["", "No directional option trade for this date." + (f" Reason: {reason}" if reason else "")]
-            # The big-day straddle only trades NO_POSITION days, so the section is left out on CALL / PUT days.
-            lines += bigday_lines(direction, bigday, legs)
+    news = summary.get("news_score") if summary else None
+    news_text = _signed(news)
+    if summary and news is not None and summary.get("news_direction"):
+        news_text += f" ({summary['news_direction']})"
+    confidence = summary.get("news_confidence") if summary else None
+    if news is not None and confidence is not None:
+        news_text += f", confidence {_num(confidence)}"
+
+    from technical_analysis_service.trade_viewer import day_url
+
+    link = day_url(view_url, trade_date) if label in TRADE_DIRECTIONS or label == "STRADDLE" else None
+    lines = [f"{symbol}  trade date: {trade_date.isoformat()}", f"Prediction: {label}", f"News score: {news_text}"]
+    if link:
+        lines.append(f"View trades: {link}")
     lines += ["", attachment_note]
     text = "\n".join(lines)
-    page = f'<pre style="font-family:Consolas,Menlo,monospace;font-size:13px;line-height:1.5">{html.escape(text)}</pre>'
+    body = html.escape(text)
+    if link:
+        safe = html.escape(link)
+        body = body.replace(safe, f'<a href="{safe}">{safe}</a>')
+    page = f'<pre style="font-family:Consolas,Menlo,monospace;font-size:13px;line-height:1.5;white-space:pre-wrap">{body}</pre>'
     return subject, text, page
-
-
-def fetch_variant(db, trade_date: date, symbol: str, model_version: str) -> dict | None:
-    """The option-filter variant's selection and paper trade for trade_date; None on any error."""
-    from technical_analysis_service.analysis.optionselection.variants import variant_model_version
-
-    variant_version = variant_model_version(model_version)
-    try:
-        with db.conn.cursor() as cur:
-            cur.execute(
-                """SELECT primary_buy_symbol, no_trade_reason FROM "NiftyOptionSelection"
-                   WHERE UPPER(symbol) = %s AND model_version = %s AND next_trade_date = %s""",
-                (symbol.upper(), variant_version, trade_date),
-            )
-            row = cur.fetchone()
-        if row is None:
-            return None
-        selection = {"primary_buy_symbol": row[0], "no_trade_reason": row[1]}
-        return {"selection": selection, "trades": fetch_trades(db, trade_date, symbol, variant_version)}
-    except Exception:  # noqa: BLE001 - the comparison line is optional
-        db.conn.rollback()
-        return None
 
 
 def fetch_trades(db, trade_date: date, symbol: str, model_version: str) -> list[dict]:
     return db.list_paper_trade_results(
         trade_date=trade_date, statuses=("PLANNED", "OPEN", "CLOSED", "FAILED"), symbol=symbol, model_version=model_version
     )
-
-
-def fetch_bigday_flag(db, trade_date: date, symbol: str) -> dict | None:
-    """The day's BigDayFlag row, or None. Never raises: the email reports a missing flag instead."""
-    try:
-        from technical_analysis_service.analysis.bigday.flag import load_model
-
-        return db.get_bigday_flag(trade_date, load_model()["flag_version"], symbol)
-    except Exception as exc:  # noqa: BLE001
-        db.conn.rollback()
-        print(f"WARN big-day flag not read: {exc}", file=sys.stderr)
-        return None
 
 
 def fetch_news_csv(trade_date: date, path: str = "csv", filename: str | None = None,
@@ -273,8 +151,6 @@ def main() -> int:
     try:
         summary = fetch_signal_summary(db.conn, symbol, args.model_version, trade_date)
         trades = fetch_trades(db, trade_date, symbol, args.model_version)
-        bigday = fetch_bigday_flag(db, trade_date, symbol)
-        variant = fetch_variant(db, trade_date, symbol, args.model_version)
     finally:
         db.close()
 
@@ -284,7 +160,8 @@ def main() -> int:
         trade_date, "csv/filtered", filtered_name, "every headline left out of the score, with the stage that removed it")
     if filtered_bytes:
         note = f"{note}" + chr(10) + filtered_note
-    subject, text, page = build_message(trade_date, symbol, summary, trades, note, bigday, variant)
+    subject, text, page = build_message(trade_date, symbol, summary, trades, note,
+                                        view_url=os.getenv("TRADES_VIEW_URL"))
     if args.dry_run:
         print(subject + "\n\n" + text)
         return 0

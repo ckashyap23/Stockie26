@@ -307,3 +307,15 @@ def test_straddle_legs_show_the_quantity_traded_and_no_stop():
     assert list(out["lot_count"]) == [4, 4]
     assert list(out["gross_pnl"].round(2)) == [-39429.0, 70109.0]
     assert out["stop_loss_price"].isna().all() and out["target_1_price"].isna().all()
+
+
+def test_daily_trades_are_listed_newest_first():
+    df = pd.DataFrame({
+        "Trade Date": ["2026-12-17", "2026-12-30", "2026-12-28", "2026-12-30"],
+        "Entry Time": ["2026-12-17 03:57:00+00:00", "2026-12-30 03:57:36+00:00",
+                       "2026-12-28 03:57:14+00:00", "2026-12-30 03:58:00+00:00"],
+        "Status": ["CLOSED"] * 4,
+        "Option": ["a", "b", "c", "d"],
+    })
+    out = flask_app._paper_trades_with_status(df, "CLOSED")
+    assert list(out["Option"]) == ["d", "b", "c", "a"]

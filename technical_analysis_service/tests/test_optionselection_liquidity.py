@@ -4,7 +4,6 @@ Replays 2026-12-22: a CALL signal whose 09:15:12 option snapshot had zero same-d
 volume everywhere and wide opening spreads, so every call was rejected.
 """
 import json
-from datetime import date
 from pathlib import Path
 
 import pytest
@@ -14,7 +13,6 @@ from technical_analysis_service.analysis.optionselection.live_quotes import refr
 from technical_analysis_service.analysis.optionselection.option_features import compute_option_features_for_chain
 from technical_analysis_service.analysis.optionselection.repository import apply_prev_session_liquidity
 from technical_analysis_service.analysis.optionselection.schema import OptionContract
-from technical_analysis_service.scripts.daily_NIFTY import daily_morning_email as morning
 
 DATA = json.loads((Path(__file__).parent / "data" / "optionselection_2026_12_22.json").read_text())
 SPOT = DATA["spot"]
@@ -149,10 +147,3 @@ def test_empty_or_crossed_live_book_keeps_the_stored_quote():
 
 def test_live_quotes_never_used_for_a_past_date():
     assert pipeline._live_quote_fetcher("2020-01-01") is None
-
-
-def test_email_states_why_selection_found_no_trade():
-    summary = {"signal_date": "2026-12-21", "direction": "CALL", "selected_strategy": "UptrendSelloffCall",
-               "option_instrument": None, "no_trade_reason": "No candidates passed base filters", "news_score": -0.12}
-    _, text, _ = morning.build_message(date(2026, 12, 22), "NIFTY", summary, [], "")
-    assert "Option selection found no trade: No candidates passed base filters" in text

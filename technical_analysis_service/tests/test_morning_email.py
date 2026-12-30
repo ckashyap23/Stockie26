@@ -21,31 +21,35 @@ TRADE = {
 }
 
 
-def test_subject_has_trade_date_prediction_and_news_score():
+def test_subject_is_trade_date_and_prediction():
     subject, text, html = morning.build_message(D, "NIFTY", SUMMARY, [TRADE], "Attached: x.csv")
-    assert subject == "Stockie 2026-11-17 | NIFTY PUT | News -0.14"
+    assert subject == "2026-11-17 | PUT"
     assert "<pre" in html and "Attached: x.csv" in text
 
 
-def test_body_carries_option_and_paper_trade_details():
-    _, text, _ = morning.build_message(D, "NIFTY", SUMMARY, [TRADE], "")
-    assert "NIFTY26N2422900PE" in text and "4 lots x 65 = 260 units" in text
-    assert "Rs 106,860.00" in text  # 260 x the actual entry price 411.0
-    assert "Target: 540.60  (0.60% NIFTY move)" in text and "Stop loss: 400.90  (0.40% NIFTY move)" in text
+def test_body_is_only_date_prediction_news_link_and_attachments():
+    _, text, _ = morning.build_message(D, "NIFTY", SUMMARY, [TRADE], "Attached: a.csv\nAttached: b.csv",
+                                       view_url="https://stockie.up.railway.app")
+    assert text.splitlines() == [
+        "NIFTY  trade date: 2026-11-17",
+        "Prediction: PUT",
+        "News score: -0.14 (negative), confidence 0.62",
+        "View trades: https://stockie.up.railway.app/view/day/2026-11-17",
+        "",
+        "Attached: a.csv",
+        "Attached: b.csv",
+    ]
 
 
-def test_trade_without_paper_row_and_no_trade_and_missing_news_are_stated_not_fatal():
-    _, text, _ = morning.build_message(D, "NIFTY", SUMMARY, [], "")
-    assert "Paper trade: none found yet" in text
-    subject, text, _ = morning.build_message(D, "NIFTY", {**SUMMARY, "direction": "NO_POSITION", "news_score": None, "no_trade_reason": "low strength"}, [], "")
-    assert subject == "Stockie 2026-11-17 | NIFTY NO TRADE | News n/a"
-    assert "No directional option trade for this date. Reason: low strength" in text and "has not published a score" in text
-    subject, text, _ = morning.build_message(D, "NIFTY", {}, [], "")
-    assert "NO PREDICTION" in subject and "No prediction row" in text
+def test_no_trade_missing_news_and_missing_prediction_are_stated_not_fatal():
+    subject, text, _ = morning.build_message(D, "NIFTY", {**SUMMARY, "direction": "NO_POSITION", "news_score": None}, [], "",
+                                             view_url="https://stockie.up.railway.app")
+    assert subject == "2026-11-17 | NO TRADE" and "News score: n/a" in text and "View trades" not in text
+    subject, _, _ = morning.build_message(D, "NIFTY", {}, [], "")
+    assert subject == "2026-11-17 | NO PREDICTION"
 
 
 NO_POS = {**SUMMARY, "direction": "NO_POSITION", "no_trade_reason": None}
-FLAG_ON = {"status": "SCORED", "flagged": True, "score": 0.796, "threshold": 0.6156, "missing_inputs": None}
 
 
 def _leg(side, symbol, price, status="OPEN"):
@@ -53,34 +57,16 @@ def _leg(side, symbol, price, status="OPEN"):
             "entry_price": price, "signal_status": "PLANNED", "trade_status": status, "prediction_strategy": "BigDayStraddle"}
 
 
-def test_straddle_day_shows_the_flag_and_both_legs():
+def test_straddle_day_is_labelled_and_linked():
     legs = [_leg("PUT", "NIFTY26D0825800PE", 115.0), _leg("CALL", "NIFTY26D0825800CE", 120.0)]
-    subject, text, _ = morning.build_message(D, "NIFTY", NO_POS, legs, "", FLAG_ON)
-    assert subject == "Stockie 2026-11-17 | NIFTY STRADDLE | News -0.14"
-    assert "ON: score 0.796 vs threshold 0.616" in text
-    assert text.index("CALL [OPEN]  NIFTY26D0825800CE") < text.index("PUT [OPEN]  NIFTY26D0825800PE")
-    assert "6 lots x 65 = 390 units  entry 120.00  amount Rs 46,800.00" in text
-    assert "Total premium: Rs 91,650.00" in text  # 390 x (120 + 115)
-    assert "Paper trade [" not in text  # legs are not shown as a directional trade
-
-
-def test_flag_states_without_a_straddle():
-    _, text, _ = morning.build_message(D, "NIFTY", NO_POS, [], "", {**FLAG_ON, "flagged": False, "score": 0.52})
-    assert "off: score 0.520" in text and "Big-day straddle" not in text
-    _, text, _ = morning.build_message(D, "NIFTY", NO_POS, [], "", FLAG_ON)
-    assert "Straddle: none found yet" in text
-    _, text, _ = morning.build_message(D, "NIFTY", NO_POS, [], "", {"status": "MISSING_INPUTS", "missing_inputs": "gift_preopen_abs_pct"})
-    assert "missing inputs (gift_preopen_abs_pct)" in text
-    _, text, _ = morning.build_message(D, "NIFTY", NO_POS, [], "", None)
-    assert "Not scored for this date" in text
-    _, text, _ = morning.build_message(D, "NIFTY", SUMMARY, [TRADE], "", FLAG_ON)
-    assert "Big-day" not in text and "traddle" not in text and "Paper trade [OPEN]" in text  # CALL / PUT days: no big-day section
+    subject, text, _ = morning.build_message(D, "NIFTY", NO_POS, legs, "", view_url="https://stockie.up.railway.app")
+    assert subject == "2026-11-17 | STRADDLE" and "Prediction: STRADDLE" in text and "/view/day/2026-11-17" in text
 
 
 def test_failed_straddle_is_not_a_straddle_day():
     legs = [_leg("CALL", "C", 120.0, "FAILED"), _leg("PUT", "P", 115.0, "FAILED")]
-    subject, text, _ = morning.build_message(D, "NIFTY", NO_POS, legs, "", FLAG_ON)
-    assert "NO TRADE" in subject and "Entry failed: neither leg was bought." in text
+    subject, _, _ = morning.build_message(D, "NIFTY", NO_POS, legs, "")
+    assert subject == "2026-11-17 | NO TRADE"
 
 
 def test_news_attachment_failures_become_a_note(monkeypatch):

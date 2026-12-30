@@ -3,7 +3,6 @@ from datetime import date
 
 from technical_analysis_service.analysis.optionselection import pipeline
 from technical_analysis_service.analysis.optionselection.variants import MIN_PREV_SESSION_VOLUME, variant_model_version
-from technical_analysis_service.scripts.daily_NIFTY import daily_morning_email as morning
 from technical_analysis_service.scripts.daily_NIFTY.option_filter_variant_report import build_report
 from technical_analysis_service.tests.test_optionselection_liquidity import DATA, _prev_stats, _tight_quotes
 
@@ -53,20 +52,6 @@ def test_memoised_fetcher_calls_kite_once():
     assert pipeline._memoised(None) is None
 
 
-SUMMARY = {"direction": "CALL", "option_instrument": "NIFTY2711225450CE"}
-
-
-def test_email_variant_line():
-    assert "not run" in morning.variant_lines(SUMMARY, None)[1]
-    same = {"selection": {"primary_buy_symbol": "NIFTY2711225450CE"}}
-    assert "same contract as above" in morning.variant_lines(SUMMARY, same)[1]
-    none = {"selection": {"primary_buy_symbol": None, "no_trade_reason": "No candidates passed base filters"}}
-    assert "no trade (No candidates passed base filters)" in morning.variant_lines(SUMMARY, none)[1]
-    diff = {"selection": {"primary_buy_symbol": "NIFTY2710525500CE"},
-            "trades": [{"trade_status": "OPEN", "entry_price": 512.5}]}
-    assert "picked NIFTY2710525500CE [OPEN] entry 512.50" in morning.variant_lines(SUMMARY, diff)[1]
-    _, text, _ = morning.build_message(date(2026, 12, 23), "NIFTY", {**SUMMARY, "signal_date": "2026-12-22"}, [], "", None, diff)
-    assert "Option filter test" in text
 
 
 def test_report_counts_a_shared_trade_for_both():
