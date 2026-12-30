@@ -10,8 +10,10 @@ plan   Reads the day's daily prediction and the first six 5-minute candles (09:1
          - it is not a NIFTY option expiry day,
          - |morning move| >= 0.25%, where morning move = close of the 09:40 candle / previous official close - 1.
        Direction: CALL if the morning move is up, PUT if down.
-enter  At 14:45 (window to 14:55): buys one lot of the at-the-money CALL or PUT of the nearest expiry
-       after today, at the live ask.
+enter  At 14:45 (window to 14:55): if NIFTY is still beyond today's open in the planned direction (above it
+       for a CALL, below it for a PUT), buys one lot of the at-the-money CALL or PUT of the nearest expiry
+       after today, at the live ask. Otherwise the morning move has reversed and the day is recorded as
+       SKIPPED_REVERSED with the 14:45 spot.
 exit   At 15:15 (forced, no target or stop): sells at the live bid and records NIFTY and option returns,
        then the round trip's charges and net P&L (see live/charges.py).
 charges  Records the charges and net P&L of a CLOSED day whose charges are missing or failed: a retry
@@ -77,6 +79,14 @@ def decide(prediction: str | None, is_expiry: bool, move_pct: float | None,
     return "PLANNED", side, f"morning move {move_pct:+.3f}%"
 
 
+def still_holds(direction: str, day_open: float | None, spot: float) -> bool:
+    """The morning move still holds at entry: NIFTY above today's open for a CALL, below it for a PUT.
+    A row planned without a day open (none so far) is not filtered."""
+    if day_open is None:
+        return True
+    return spot > float(day_open) if direction == "CALL" else spot < float(day_open)
+
+
 def atm_strike(spot: float) -> float:
     return float(round(spot / STRIKE_STEP) * STRIKE_STEP)
 
@@ -131,6 +141,13 @@ def enter(store: Store, market: KiteMarket, day: date, now: datetime) -> dict:
         return dict(step="enter", status="FAILED", reason="entry window missed")
 
     spot = market.spot()
+    if not still_holds(row["direction"], row.get("day_open"), spot.last):
+        side = "below" if row["direction"] == "CALL" else "above"
+        reason = (f"morning move reversed: at {now:%H:%M} NIFTY {spot.last:.2f} is {side} or at "
+                  f"today's open {float(row['day_open']):.2f}")
+        store.save(STRATEGY, day, status="SKIPPED_REVERSED", reason=reason, entry_spot=spot.last,
+                   details=dict(row.get("details") or {}, reversal_check_time=now.isoformat()))
+        return dict(step="enter", status="SKIPPED_REVERSED", spot=spot.last, reason=reason)
     option = pick_option(store.option_instruments(day), day, atm_strike(spot.last), row["direction"])
     if option is None:
         raise RuntimeError(f"no {row['direction']} option at strike {atm_strike(spot.last)}")

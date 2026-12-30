@@ -51,6 +51,6 @@ CREATE TABLE IF NOT EXISTS "IntradayPaperTrade" (
 COMMENT ON TABLE "IntradayPaperTrade" IS
     'Paper trades of intraday_analysis_service (e.g. IntradayMomentum): one row per strategy and day.';
 COMMENT ON COLUMN "IntradayPaperTrade".status IS
-    'SKIPPED_NO_PREDICTION, SKIPPED_PREDICTION, SKIPPED_EXPIRY, SKIPPED_SMALL_MOVE, NO_DATA, PLANNED, OPEN, CLOSED or FAILED';
+    'SKIPPED_NO_PREDICTION, SKIPPED_PREDICTION, SKIPPED_EXPIRY, SKIPPED_SMALL_MOVE, SKIPPED_REVERSED, NO_DATA, PLANNED, OPEN, CLOSED or FAILED';
 COMMENT ON COLUMN "IntradayPaperTrade".spot_return_pct IS
     'NIFTY move from entry to exit in the trade''s direction, percent';

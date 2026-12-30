@@ -208,3 +208,34 @@ def test_charge_fields_rejects_a_note_without_a_total():
     from intraday_analysis_service.live.charges import charge_fields
     with pytest.raises(ValueError):
         charge_fields(CLOSED_ROW, [{"charges": {"total": 1.0}}, {"charges": {}}])
+
+
+# --- the morning move must still hold at 14:45 ------------------------------------------------------
+
+@pytest.mark.parametrize("direction,day_open,spot,holds", [
+    ("CALL", 25322.3, 25350.0, True),
+    ("CALL", 25322.3, 25106.15, False),   # 2026-12-30: the morning's +0.99% was gone by 14:45
+    ("CALL", 25322.3, 25322.3, False),    # at the open is not "still beyond" it
+    ("PUT", 25730.15, 25548.65, True),    # 2026-12-21
+    ("PUT", 25730.15, 25740.0, False),
+    ("PUT", None, 25740.0, True),         # no day open recorded: not filtered
+])
+def test_still_holds(direction, day_open, spot, holds):
+    assert mp.still_holds(direction, day_open, spot) is holds
+
+
+def test_a_reversed_morning_move_is_skipped_at_entry():
+    store = FakeStore(row=dict(status="PLANNED", direction="CALL", day_open=25322.3))
+    market = FakeMarket(spot=25106.15)
+    r = mp.enter(store, market, DAY, at(14, 45, 1))
+    assert r["status"] == "SKIPPED_REVERSED" and store.row["status"] == "SKIPPED_REVERSED"
+    assert store.row["entry_spot"] == 25106.15 and "25322.30" in store.row["reason"]
+    assert market.quoted == []                       # no option quoted, nothing bought
+    assert mp.enter(store, market, DAY, at(14, 46))["note"] == "nothing to enter"
+    assert mp.exit_trade(store, market, DAY, at(15, 15, 2))["note"] == "nothing open"
+
+
+def test_a_holding_morning_move_is_entered():
+    store = FakeStore(row=dict(status="PLANNED", direction="CALL", day_open=25900.0))
+    r = mp.enter(store, FakeMarket(spot=25930.0), DAY, at(14, 45, 1))
+    assert r["status"] == "OPEN" and store.row["option_symbol"] == "NIFTY26D2225950CE"
