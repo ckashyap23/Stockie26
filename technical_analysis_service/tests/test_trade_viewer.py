@@ -189,14 +189,17 @@ def test_open_trade_shows_entry_and_current_nifty_below_their_prices(history_cli
     assert labels[labels.index("Entry") + 1] == "Entry NIFTY"
     assert labels[labels.index("Current") + 1] == "Current NIFTY"
     assert "Exit NIFTY" not in labels
-    assert "<dd>25,068.65</dd>" in card and "<dd>25,075.00</dd>" in card  # latest quote's NIFTY
+    assert "<dd>25,068.65</dd>" in card  # no change shown on the entry itself
+    assert '<dd>25,075.00 <span class="chg pos">(+0.03%)</span></dd>' in card  # latest quote's NIFTY
+    assert '<dd>410.00 <span class="chg pos">(+36.67%)</span></dd>' in card  # option vs entry 300
 
 
 def test_closed_trade_shows_exit_nifty_at_the_exit_quote(history_client):
     card = _card(history_client.get("/view/day/2026-12-31").get_data(as_text=True), "NIFTY2711225000PE")
     labels = _labels(card)
     assert labels[labels.index("Exit") + 1] == "Exit NIFTY" and "Current NIFTY" not in labels
-    assert "<dd>25,074.00</dd>" in card  # the quote at 25 minutes (the exit), not the later one
+    assert '<dd>25,074.00 <span class="chg pos">(+0.02%)</span></dd>' in card  # the quote at the exit
+    assert '<dd>150.00 <span class="chg neg">(-25.00%)</span></dd>' in card  # option vs entry 200
 
 
 def test_chart_steps_the_target_and_stop_at_each_cascade_hit(history_client):
@@ -205,7 +208,7 @@ def test_chart_steps_the_target_and_stop_at_each_cascade_hit(history_client):
     assert chart.count("<polyline") == 1  # a single price line
     target = chart.split('class="target" d="')[1].split('"')[0]
     assert target.count("V") == 2  # moved up twice
-    assert ">T1<" in chart and ">T2<" in chart and chart.count('class="dot-hit"') == 2
+    assert chart.count('class="dot-hit"') == 2 and 'class="gap"' not in chart
     for label in ("T1 380", "SL1 240", "T2 460", "SL2 290", "T3 540", "SL3 380"):  # every level labelled
         assert f">{label}<" in chart
     grid = chart.count('class="grid"')
@@ -218,7 +221,7 @@ def test_chart_steps_the_target_and_stop_at_each_cascade_hit(history_client):
 def test_chart_marks_the_stop_exit(history_client):
     card = _card(history_client.get("/view/day/2026-12-31").get_data(as_text=True), "NIFTY2711225000PE")
     chart = card.split('<svg class="chart"')[1].split("</svg>")[0]
-    assert 'class="dot-stop"' in chart and "SL hit" in chart and ">T1<" not in chart
+    assert 'class="dot-stop"' in chart and "SL hit" in chart and 'class="dot-hit"' not in chart
     assert chart.count(",") - chart.count("points") > 0
     points = chart.split('class="price" points="')[1].split('"')[0].split()
     assert len(points) == 1 + 5 + 1  # entry, the quotes up to the exit, the exit fill
@@ -256,3 +259,21 @@ def test_hover_readout_has_every_point_and_no_legend(history_client):
     assert pts[-1][7 - 1] == "T3 540.00 \u00b7 SL3 380.00"
     stopped = json.loads(_html.unescape(_card(page, "NIFTY2711225000PE").split('data-pts="')[1].split('"')[0]))
     assert stopped[-1][2:] == ["09:52", "150.00", "25,074.00", "SL hit", "T1 280.00 \u00b7 SL1 152.00"]
+
+
+def test_no_line_is_drawn_across_missing_snapshots_and_hits_sit_on_the_line():
+    """31 Dec: entry 09:27, target hit 13:05 (bid 373.8), quotes only from 13:35."""
+    entry = datetime(2026, 12, 31, 3, 57, tzinfo=UTC)
+    row = pd.Series({"_signal_id": 1, "Entry Time": entry, "Entry": 286.55, "Status": "OPEN", "Entry NIFTY": 25068.65})
+    hit = entry + timedelta(hours=3, minutes=38)
+    quotes = [{"time": entry + timedelta(hours=4, minutes=8 + 5 * i), "price": 327.0 - i, "nifty": 25150.0}
+              for i in range(6)]
+    trade = {"target_move": 84.93, "stop_move": 84.93, "quotes": quotes,
+             "ratchets": [{"time": hit, "price": 373.8, "target": 456.41, "stop": 278.06}]}
+    chart = trade_viewer._trade_chart(row, {1: trade})
+    assert chart.count('class="gap"') == 2  # entry -> hit, hit -> first quote
+    assert "no snapshots" in chart
+    solid = [p.split('"')[0].split() for p in chart.split('class="price" points="')[1:]]
+    assert [len(run) for run in solid] == [6]  # only the real 5-minute run is a solid line
+    hx, hy = chart.split('class="dot-hit" cx="')[1].split('"')[0], chart.split('class="dot-hit" cx="')[1].split('cy="')[1].split('"')[0]
+    assert f'x2="{hx}" y2="{hy}"' in chart  # the gap line ends on the hit dot: it sits on the price line

@@ -3,8 +3,10 @@
     /view/day/YYYY-MM-DD     the trades placed on that date (production, straddle legs, variant)
     /view                    redirects to today's date (IST)
 
-It opens without the service API key (see app.py): anyone with the link can read it. It has no
-forms and no actions, and sends X-Robots-Tag: noindex. Every other page and the API still need
+    POST /view/trade/<id>/exit   closes one open trade now at the live bid (exit reason USER_FORCE_EXIT)
+
+It opens without the service API key (see app.py): anyone with the link can read it, and can exit an
+open paper trade with its Exit button (after a confirm prompt). It sends X-Robots-Tag: noindex. Every other page and the API still need
 TECHNICAL_ANALYSIS_API_KEY.
 
 The day's Net P&L at the top adds up every production trade of the day (both legs of a straddle).
@@ -22,11 +24,14 @@ import math
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import re
+
 import pandas as pd
-from flask import Response, abort, redirect
+from flask import Response, abort, redirect, request
 
 VIEW_PREFIX = "/view"
 DAY_PATH = f"{VIEW_PREFIX}/day"
+_EXIT_PATH = re.compile(rf"^{VIEW_PREFIX}/trade/\d+/exit$")
 PRODUCTION = "Production"
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -43,6 +48,8 @@ MONEY = {"Gross PnL", "Charges"}
 COUNTS = {"Qty", "Lots"}
 PRICES = {"Entry", "Exit", "Current", "Target", "Stop", "Entry NIFTY", "Current NIFTY", "Exit NIFTY"}
 OPEN_ONLY = {"Current", "Current NIFTY"}
+# Shown with their move since entry, e.g. 314.65 (+9.81%)
+CHANGE_FROM = {"Current": "Entry", "Exit": "Entry", "Current NIFTY": "Entry NIFTY", "Exit NIFTY": "Entry NIFTY"}
 
 
 def day_url(base_url: str | None, trade_date: date) -> str | None:
@@ -56,10 +63,36 @@ def register_viewer(app) -> None:
     app.add_url_rule(VIEW_PREFIX, "viewer_today", _today, methods=["GET"])
     app.add_url_rule(f"{VIEW_PREFIX}/", "viewer_today_slash", _today, methods=["GET"])
     app.add_url_rule(f"{DAY_PATH}/<day>", "viewer_day", day_view, methods=["GET"])
+    app.add_url_rule(f"{VIEW_PREFIX}/trade/<int:signal_id>/exit", "viewer_exit", exit_trade, methods=["POST"])
 
 
 def is_viewer_path(path: str) -> bool:
     return path == VIEW_PREFIX or path.startswith(VIEW_PREFIX + "/")
+
+
+def is_viewer_exit_path(path: str) -> bool:
+    return bool(_EXIT_PATH.match(path))
+
+
+def exit_trade(signal_id: int):
+    """The card's Exit button: close the trade at the live bid, then back to its day page with a notice."""
+    try:
+        day = date.fromisoformat(request.form.get("day", "")).isoformat()
+    except ValueError:
+        day = datetime.now(IST).date().isoformat()
+    from technical_analysis_service.execution.paper import user_force_exit_paper_trade
+
+    try:
+        result = user_force_exit_paper_trade(signal_id)
+        if result["closed"]:
+            notice = f"Trade exited at {result['exit_price']:,.2f}."
+        else:
+            notice = result["reason"]
+    except Exception as exc:
+        notice = f"Could not exit the trade, it is still open: {exc}"
+    from urllib.parse import urlencode
+
+    return redirect(f"{DAY_PATH}/{day}?{urlencode({'notice': notice[:300]})}", code=303)
 
 
 def _today():
@@ -84,7 +117,8 @@ def day_view(day: str) -> Response:
             shown = shown.sort_values("Selection", key=lambda s: s != PRODUCTION, kind="stable").reset_index(drop=True)
     history = load_trade_history(shown["_signal_id"].dropna().astype(int).tolist()) \
         if "_signal_id" in shown.columns else {}
-    return _page(trade_date, day_net_pnl(shown), _cards(add_nifty_marks(shown, history), history), error)
+    return _page(trade_date, day_net_pnl(shown), _cards(add_nifty_marks(shown, history), history), error,
+                 notice=request.args.get("notice", "")[:300])
 
 
 def load_trade_history(signal_ids: list[int]) -> dict[int, dict]:
@@ -205,14 +239,30 @@ def _cards(trades: pd.DataFrame, history: dict[int, dict] | None = None) -> str:
             if col in ("Option", "Status") or col not in trades.columns:
                 continue
             text = "" if (col in OPEN_ONLY and closed) else _fmt(col, row[col])
+            if text and col in CHANGE_FROM:
+                text += _change(row.get(CHANGE_FROM[col]), row[col])
             if text:
                 fields.append(f'<div class="field"><dt>{html.escape(label)}</dt><dd>{text}</dd></div>')
         cards.append(
             '<details class="card"><summary>'
             f'<span class="option">{_fmt("Option", row.get("Option"))}{tag}</span>{net_html}'
-            f'</summary><dl>{"".join(fields)}</dl>{_trade_chart(row, history or {})}</details>'
+            f'</summary><dl>{"".join(fields)}</dl>{_trade_chart(row, history or {})}{_exit_form(row, closed)}'
+            '</details>'
         )
     return "".join(cards)
+
+
+def _exit_form(row, closed: bool) -> str:
+    """An Exit button on an open trade: sells it now at the live bid, after a confirm prompt."""
+    sid = row.get("_signal_id")
+    if closed or sid is None or pd.isna(sid):
+        return ""
+    option = html.escape(str(row.get("Option") or "this trade"))
+    day = html.escape(str(row.get("Trade Date") or "")[:10])
+    prompt = html.escape(json.dumps(f"Exit {row.get('Option') or 'this trade'} now at the live bid?"))
+    return (f'<form class="exit" method="post" action="{VIEW_PREFIX}/trade/{int(sid)}/exit" '
+            f'onsubmit="return confirm({prompt})"><input type="hidden" name="day" value="{day}">'
+            f'<button type="submit">Exit {option} now</button></form>')
 
 
 # Chart geometry (SVG viewBox units); the SVG scales to the card's width.
@@ -220,6 +270,7 @@ _W, _H = 440, 220
 _LEFT, _RIGHT, _TOP, _BOTTOM = 46, 378, 14, 178
 _BUCKET_HOURS = (10, 12, 14)  # 2-hour marks on the time axis, IST
 _STOP_EXITS = {"STOP_LOSS_HIT"}
+_MAX_QUOTE_GAP = timedelta(minutes=15)  # longer than this between two prices: no line drawn through it
 
 
 def _trade_chart(row, history: dict[int, dict]) -> str:
@@ -241,6 +292,15 @@ def _trade_chart(row, history: dict[int, dict]) -> str:
                 '(kept from 31 Dec 2026 onwards).</p>')
     # (time, price, NIFTY, what the point is) for the line and its hover readout
     marks = [(entry_time, entry, _num(row.get("Entry NIFTY")), "Entry")] + [(t, p, n, "") for t, p, n in quotes]
+    # A target hit is a real price at its time (the bid that hit it): on the line even without a quote there.
+    seen = {t for t, *_ in marks}
+    for r in trade["ratchets"]:
+        at, price = _ts(r["time"]), _num(r["price"])
+        if at is not None and price is not None and at > entry_time and at not in seen \
+                and (not closed or exit_time is None or at <= exit_time):
+            marks.append((at, price, None, ""))
+            seen.add(at)
+    marks.sort(key=lambda m: m[0])
     if closed and exit_time is not None and exit_price is not None and exit_time >= marks[-1][0]:
         marks.append((exit_time, exit_price, _num(row.get("Exit NIFTY")), "Exit"))
     points = [(t, p) for t, p, _, _ in marks]
@@ -295,14 +355,30 @@ def _trade_chart(row, history: dict[int, dict]) -> str:
                     dy = -4 if cls == "target" else 12
                     out.append(f'<text class="lvl {cls}-text" x="{x(step[0]) + 3:.1f}" '
                                f'y="{y(step[idx]) + dy:.1f}">{text}</text>')
-    line = " ".join(f"{x(t):.1f},{y(p):.1f}" for t, p in points)
-    out.append(f'<polyline class="price" points="{line}"/>')
+    # The price line is solid only where quotes are 5 minutes apart; across a gap (no snapshots kept,
+    # e.g. before the quote log started) a faint dotted line, never a made-up path.
+    runs = [[points[0]]]
+    for prev, cur in zip(points, points[1:]):
+        if (cur[0] - prev[0]) > _MAX_QUOTE_GAP:
+            gx1, gx2, gy1, gy2 = x(prev[0]), x(cur[0]), y(prev[1]), y(cur[1])
+            out.append(f'<line class="gap" x1="{gx1:.1f}" y1="{gy1:.1f}" x2="{gx2:.1f}" y2="{gy2:.1f}"/>')
+            if gx2 - gx1 > 90:
+                out.append(f'<text class="gap-text" x="{(gx1 + gx2) / 2:.1f}" y="{_BOTTOM - 6}" '
+                           f'text-anchor="middle">no snapshots</text>')
+            runs.append([cur])
+        else:
+            runs[-1].append(cur)
+    for run in runs:
+        if len(run) == 1:  # a lone price between two gaps
+            out.append(f'<circle class="dot-entry" cx="{x(run[0][0]):.1f}" cy="{y(run[0][1]):.1f}" r="2.5"/>')
+        else:
+            line = " ".join(f"{x(t):.1f},{y(p):.1f}" for t, p in run)
+            out.append(f'<polyline class="price" points="{line}"/>')
     out.append(f'<circle class="dot-entry" cx="{x(entry_time):.1f}" cy="{y(entry):.1f}" r="3.5"/>')
     for n, (at, price) in enumerate(hits, 1):
         if price is None:
             continue
-        out.append(f'<circle class="dot-hit" cx="{x(at):.1f}" cy="{y(price):.1f}" r="4.5"/>'
-                   f'<text class="hit-text" x="{x(at):.1f}" y="{y(price) - 8:.1f}" text-anchor="middle">T{n}</text>')
+        out.append(f'<circle class="dot-hit" cx="{x(at):.1f}" cy="{y(price):.1f}" r="4.5"/>')
     if closed:
         reason = str(row.get("Exit Reason") or "")
         cls = "dot-stop" if reason in _STOP_EXITS else "dot-hit" if reason == "TARGET_HIT" else "dot-exit"
@@ -388,6 +464,16 @@ def _fmt(col: str, value) -> str:
     return html.escape(str(value))
 
 
+def _change(base, value) -> str:
+    """ (+1.23%) in green or (-1.23%) in red: the move from base to value; empty when either is missing."""
+    base, value = _num(base), _num(value)
+    if base is None or value is None or base == 0:
+        return ""
+    pct = (value - base) / base * 100
+    tone = "pos" if pct > 0 else "neg" if pct < 0 else ""
+    return f' <span class="chg {tone}">({pct:+.2f}%)</span>'
+
+
 def _money(value: float) -> str:
     return f"{'-' if value < 0 else ''}&#8377;{abs(value):,.0f}"
 
@@ -404,8 +490,9 @@ def _headline(day: dict | None) -> str:
             f'<b class="{tone}">{_money(value)}</b>{source}</div>')
 
 
-def _page(trade_date: date, day: dict | None, body: str, error: str = "") -> Response:
+def _page(trade_date: date, day: dict | None, body: str, error: str = "", notice: str = "") -> Response:
     err = f'<p class="error">{html.escape(error)}</p>' if error else ""
+    err += f'<p class="notice">{html.escape(notice)}</p>' if notice else ""
     page = f"""<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8">
@@ -438,6 +525,10 @@ h1 .date{color:var(--muted);font-weight:500;font-size:15px;text-align:right}
 .pos{color:var(--pos)}.neg{color:var(--neg)}
 .empty,.foot{color:var(--muted)}
 .foot{font-size:12px;margin-top:20px;text-align:center}
+.notice{background:#eef4ff;border:1px solid #c7d7fe;color:#3538cd;border-radius:10px;padding:10px 12px;font-size:14px}
+.exit{margin:4px 0 14px}
+.exit button{width:100%;padding:11px;border:1px solid var(--neg);background:#fff;color:var(--neg);border-radius:10px;
+font-size:15px;font-weight:600;cursor:pointer}
 .error{background:#fef3f2;color:var(--neg);border:1px solid #fecdca;border-radius:8px;padding:10px}
 .net-head{display:flex;justify-content:space-between;align-items:center}
 .tag,.status{border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600}
@@ -457,6 +548,7 @@ dl{margin:0;padding-bottom:6px}
 .field:last-child{border-bottom:0}
 dt{color:var(--muted)}
 dd{margin:0;text-align:right;font-weight:500}
+.chg{font-size:13px;font-weight:600;white-space:nowrap}
 .chart-wrap{border-top:1px solid var(--line);padding:10px 0 12px;position:relative;touch-action:pan-y}
 .chart .hover line{stroke:#98a2b3;stroke-width:1;stroke-dasharray:2 3}
 .chart .hover circle{fill:#2563eb;stroke:#fff;stroke-width:2}
@@ -474,6 +566,8 @@ padding:5px 9px;font-size:12px;line-height:1.35;white-space:nowrap;pointer-event
 .chart .lvl{font-size:10.5px}
 .chart .stop-text{fill:var(--neg);font-weight:600}
 .chart .dot-entry{fill:#2563eb}
+.chart .gap{stroke:#98a2b3;stroke-width:1.5;stroke-dasharray:1 4;stroke-linecap:round}
+.chart .gap-text{font-size:10px;fill:#98a2b3}
 .chart .dot-hit{fill:var(--pos);stroke:#fff;stroke-width:1.5}
 .chart .dot-stop{fill:var(--neg);stroke:#fff;stroke-width:1.5}
 .chart .dot-exit{fill:#475467;stroke:#fff;stroke-width:1.5}
