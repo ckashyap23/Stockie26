@@ -206,7 +206,8 @@ def test_chart_steps_the_target_and_stop_at_each_cascade_hit(history_client):
     target = chart.split('class="target" d="')[1].split('"')[0]
     assert target.count("V") == 2  # moved up twice
     assert ">T1<" in chart and ">T2<" in chart and chart.count('class="dot-hit"') == 2
-    assert "T 540" in chart and "SL 380" in chart  # the latest levels labelled
+    for label in ("T1 380", "SL1 240", "T2 460", "SL2 290", "T3 540", "SL3 380"):  # every level labelled
+        assert f">{label}<" in chart
     grid = chart.count('class="grid"')
     assert 3 <= grid <= 4
     times = [t.split(">")[1].split("<")[0] for t in chart.split('class="axis ')[1:]]
@@ -250,7 +251,8 @@ def test_hover_readout_has_every_point_and_no_legend(history_client):
     card = _card(page, "NIFTY2711225050CE")
     pts = json.loads(_html.unescape(card.split('data-pts="')[1].split('"')[0]))
     assert len(pts) == 7  # entry + six 5-minute quotes
-    assert pts[0][2:] == ["09:27", "300.00", "25,068.65", "Entry"]
-    assert pts[2][2:] == ["09:37", "385.00", "25,071.00", "T1 hit"]
+    assert pts[0][2:6] == ["09:27", "300.00", "25,068.65", "Entry"]
+    assert pts[2][2:] == ["09:37", "385.00", "25,071.00", "T1 hit", "T1 380.00 \u00b7 SL1 240.00"]
+    assert pts[-1][7 - 1] == "T3 540.00 \u00b7 SL3 380.00"
     stopped = json.loads(_html.unescape(_card(page, "NIFTY2711225000PE").split('data-pts="')[1].split('"')[0]))
-    assert stopped[-1][2:] == ["09:52", "150.00", "25,074.00", "SL hit"]
+    assert stopped[-1][2:] == ["09:52", "150.00", "25,074.00", "SL hit", "T1 280.00 \u00b7 SL1 152.00"]

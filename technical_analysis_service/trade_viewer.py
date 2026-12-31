@@ -285,10 +285,16 @@ def _trade_chart(row, history: dict[int, dict]) -> str:
             for at, *levels in steps[1:]:
                 path += f"H{x(at):.1f}V{y(levels[idx - 1]):.1f}"
             path += f"H{_RIGHT}"
-            last = steps[-1][idx]
-            out.append(f'<path class="{cls}" d="{path}"/>'
-                       f'<text class="lvl {cls}-text" x="{_RIGHT + 4}" y="{y(last) + 4:.1f}">'
-                       f'{"T" if cls == "target" else "SL"} {_short(last)}</text>')
+            out.append(f'<path class="{cls}" d="{path}"/>')
+            name = "T" if cls == "target" else "SL"
+            for n, step in enumerate(steps, 1):  # every level: T1/SL1 at entry, then one pair per target hit
+                text = f"{name}{n} {_short(step[idx])}"
+                if n == len(steps):  # the level in force now, at the right edge
+                    out.append(f'<text class="lvl {cls}-text" x="{_RIGHT + 4}" y="{y(step[idx]) + 4:.1f}">{text}</text>')
+                else:  # an earlier level, at the start of its segment: target above its line, stop below
+                    dy = -4 if cls == "target" else 12
+                    out.append(f'<text class="lvl {cls}-text" x="{x(step[0]) + 3:.1f}" '
+                               f'y="{y(step[idx]) + dy:.1f}">{text}</text>')
     line = " ".join(f"{x(t):.1f},{y(p):.1f}" for t, p in points)
     out.append(f'<polyline class="price" points="{line}"/>')
     out.append(f'<circle class="dot-entry" cx="{x(entry_time):.1f}" cy="{y(entry):.1f}" r="3.5"/>')
@@ -329,8 +335,12 @@ def _trade_chart(row, history: dict[int, dict]) -> str:
         label = what or hit_names.get(t, "")
         if closed and t == end and str(row.get("Exit Reason") or "") in _STOP_EXITS:
             label = "SL hit"
+        level = ""
+        if steps:  # the levels in force at that point (at a hit: the ones it hit)
+            k = max(i for i, step in enumerate(steps) if i == 0 or step[0] < t)
+            level = f"T{k + 1} {steps[k][1]:,.2f} \u00b7 SL{k + 1} {steps[k][2]:,.2f}"
         readout.append([round(x(t), 1), round(y(p), 1), _hhmm(t), f"{p:,.2f}",
-                        f"{n:,.2f}" if n is not None else "", label])
+                        f"{n:,.2f}" if n is not None else "", label, level])
     data = html.escape(json.dumps(readout, separators=(",", ":")), quote=True)
     return (f'<div class="chart-wrap" data-pts="{data}">{"".join(out)}'
             '<div class="tip" hidden></div></div>')
@@ -461,6 +471,7 @@ padding:5px 9px;font-size:12px;line-height:1.35;white-space:nowrap;pointer-event
 .chart .target,.chart .stop{fill:none;stroke-width:1.5;stroke-dasharray:5 4}
 .chart .target{stroke:var(--pos)}.chart .stop{stroke:var(--neg)}
 .chart .target-text,.chart .hit-text{fill:var(--pos);font-weight:600}
+.chart .lvl{font-size:10.5px}
 .chart .stop-text{fill:var(--neg);font-weight:600}
 .chart .dot-entry{fill:#2563eb}
 .chart .dot-hit{fill:var(--pos);stroke:#fff;stroke-width:1.5}
@@ -481,7 +492,8 @@ document.querySelectorAll('.chart-wrap[data-pts]').forEach(function (wrap) {
     dot.setAttribute('cx', best[0]); dot.setAttribute('cy', best[1]);
     g.setAttribute('visibility', 'visible');
     tip.innerHTML = '<b>' + best[2] + (best[5] ? ' \u00b7 ' + best[5] : '') + '</b><br>Option \u20b9' + best[3]
-      + (best[4] ? '<br><span>NIFTY ' + best[4] + '</span>' : '');
+      + (best[4] ? '<br><span>NIFTY ' + best[4] + '</span>' : '')
+      + (best[6] ? '<br><span>' + best[6] + '</span>' : '');
     tip.hidden = false;
     var px = box.left - wrap.getBoundingClientRect().left + best[0] / %d * box.width, half = tip.offsetWidth / 2;
     tip.style.left = Math.min(Math.max(px, half), wrap.clientWidth - half) + 'px';
