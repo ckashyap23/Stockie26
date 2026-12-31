@@ -18,6 +18,8 @@ It:
       instrument_type in CE/PE
       instrument_token not null
       optional CLI filters: option_type, expiry_to, strike_min, strike_max, max_instruments
+      optional chain window (for the 5-minute OI snapshots): strikes_around_spot (strikes within
+        spot +/- that many points) and expiry_count (only the nearest N expiries), applied once spot is known
   - fetches live quotes using kite.quote()
   - stores best bid/ask depth
   - stores data_source = KITE_QUOTE_LIVE
@@ -467,6 +469,22 @@ def load_all_live_option_instruments(
     return instruments
 
 
+def chain_window(
+    instruments: list[dict[str, Any]],
+    spot: float,
+    strikes_around_spot: float | None = None,
+    expiry_count: int | None = None,
+) -> list[dict[str, Any]]:
+    """The instruments of the nearest expiry_count expiries with strike within spot +/- strikes_around_spot.
+    Either limit left as None is not applied."""
+    if expiry_count is not None:
+        keep = set(sorted({i["expiry"] for i in instruments if i["expiry"] is not None})[: int(expiry_count)])
+        instruments = [i for i in instruments if i["expiry"] in keep]
+    if strikes_around_spot is not None:
+        instruments = [i for i in instruments if abs(float(i["strike"]) - float(spot)) <= float(strikes_around_spot)]
+    return instruments
+
+
 def fetch_option_quotes(
     kite_client: KiteClient,
     instruments: list[dict[str, Any]],
@@ -863,6 +881,8 @@ def capture_all_option_instruments_snapshot(
     schedule_tolerance_seconds: int | None = DEFAULT_SCHEDULE_TOLERANCE_SECONDS,
     allow_outside_window: bool = False,
     snapshot_label_mode: str = SNAPSHOT_LABEL_MODE_SCHEDULED,
+    strikes_around_spot: float | None = None,
+    expiry_count: int | None = None,
 ) -> dict[str, Any]:
     underlying = underlying.upper()
     manual_snapshot_label = snapshot_label is not None
@@ -949,6 +969,10 @@ def capture_all_option_instruments_snapshot(
             max_retries=quote_retries,
             retry_sleep_seconds=quote_retry_sleep_seconds,
         )
+
+        instruments = chain_window(instruments, spot, strikes_around_spot, expiry_count)
+        if not instruments:
+            raise RuntimeError(f"No {underlying} option instruments within the chain window around spot {spot:.2f}")
 
         print(
             f"START live quote capture | {underlying} | {snapshot_label} | "
@@ -1117,6 +1141,9 @@ def main() -> None:
     )
 
     parser.add_argument("--skip-calc", action="store_true")
+    parser.add_argument("--strikes-around-spot", type=float, default=None,
+                        help="Only strikes within spot +/- this many points (applied after the spot quote)")
+    parser.add_argument("--expiry-count", type=int, default=None, help="Only the nearest N expiries")
     parser.add_argument("--calc-batch-size", type=int, default=500)
 
     parser.add_argument("--debug-missing-quotes", action="store_true")
@@ -1166,6 +1193,8 @@ def main() -> None:
         schedule_tolerance_seconds=schedule_tolerance_seconds,
         allow_outside_window=args.allow_outside_window,
         snapshot_label_mode=args.snapshot_label_mode,
+        strikes_around_spot=args.strikes_around_spot,
+        expiry_count=args.expiry_count,
     )
 
 

@@ -28,6 +28,9 @@ JOBS={
  'prediction':('Prediction and Selection','production.signal',['--underlying','NIFTY','--model-version','cascade_v1'],'09:24','09:40',['us-index','option-snapshot','open-gap','macro-refresh','asia-partial']),
  'paper-entry':('Paper Entry','paper.entry',['--underlying','NIFTY','--model-version','cascade_v1','--max-stale-seconds','300'],'09:27','09:45',['prediction']),
  'morning-email':('Morning Email','@scripts.daily_NIFTY.daily_morning_email',['--underlying','NIFTY','--model-version','cascade_v1'],'09:32','11:00',[]),
+ # Option-chain OI every 5 minutes (09:20-15:30; railway_scheduler repeats it): nearest 2 expiries, strikes spot +/- 600, no Greeks.
+ # Kept in OptionSnapshot as M5_HHMM rows, to study OI walls as targets later; nothing trades on it.
+ 'oi-snapshot':('Option OI Snapshot 5m','options.snapshot',['--underlying','NIFTY','--snapshot-label-mode','m5','--skip-calc','--strikes-around-spot','600','--expiry-count','2'],'09:20','15:34',['option-instruments']),
  'paper-monitor':('Paper Monitor','paper.monitor',['--underlying','NIFTY','--model-version','cascade_v1','--max-stale-seconds','300','--skip-pending-entry'],'09:30','15:35',[]),
  'gift-close':('GIFT Close','market.gift',['--mode','close'],'15:20','15:25',['kite-token']),
  'paper-report':('Paper Report','paper.report',['--underlying','NIFTY','--model-version','cascade_v1'],'15:32','18:00',[]),
@@ -176,7 +179,7 @@ def run(job: str, workspace: Path, probe=False) -> int:
         state['status']='RUNNING'
         (states/(job+'.json')).write_text(json.dumps(state,indent=2)+'\n',encoding='utf-8')
         command=[sys.executable,'-u','-m',module,*args]
-        timeout=210 if job=='paper-monitor' else 1200
+        timeout=210 if job in ('paper-monitor','oi-snapshot') else 1200
         with log.open('a',encoding='utf-8') as handle: handle.write('Started '+now.isoformat()+'\nModule: '+module+'\n')
         child=subprocess.Popen(command,cwd=workspace,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace')
         try: output,_=child.communicate(timeout=timeout)

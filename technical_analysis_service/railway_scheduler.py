@@ -8,7 +8,7 @@ per-job IST windows, NSE-holiday guard, same-day dependency checks, redacted log
     TECHNICAL_ANALYSIS_SCHEDULER=1 ... serve                    # inside the web service (one Railway service, one Volume)
 
 Times come from scheduled_jobs.JOBS (each job fires at the start of its window); paper-monitor repeats every 5 minutes from 09:30 to
-15:25 plus a final 15:29 reconciliation. Weekends are skipped here; NSE holidays are skipped by the job runner (it checks TradingCalendar).
+15:25 plus a final 15:29 reconciliation, and oi-snapshot every 5 minutes from 09:20 to 15:30. Weekends are skipped here; NSE holidays are skipped by the job runner (it checks TradingCalendar).
 Off unless enabled: the Windows Task Scheduler runs the same jobs today, and two schedulers would place duplicate paper trades.
 """
 from __future__ import annotations
@@ -27,6 +27,7 @@ from .scheduled_jobs import JOBS
 log = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
 MONITOR = "paper-monitor"
+OI_SNAPSHOT = "oi-snapshot"
 
 
 def monitor_minutes() -> set[str]:
@@ -34,10 +35,15 @@ def monitor_minutes() -> set[str]:
     return times | {"15:29"}
 
 
+def oi_snapshot_minutes() -> set[str]:
+    return {f"{h:02d}:{m:02d}" for h in range(9, 16) for m in range(0, 60, 5) if "09:20" <= f"{h:02d}:{m:02d}" <= "15:30"}
+
+
 def schedule() -> dict[str, set[str]]:
     """job id -> set of HH:MM (IST) when it fires on a weekday."""
-    table = {job: {definition[3]} for job, definition in JOBS.items() if job != MONITOR}
+    table = {job: {definition[3]} for job, definition in JOBS.items() if job not in (MONITOR, OI_SNAPSHOT)}
     table[MONITOR] = monitor_minutes()
+    table[OI_SNAPSHOT] = oi_snapshot_minutes()
     return table
 
 
