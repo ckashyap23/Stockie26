@@ -1,4 +1,4 @@
-"""Read-only page of one day's paper trades: open without the API key, GET only, everything else locked."""
+"""One day's paper trades: open without the API key (read, and each open trade's Exit button), the rest locked."""
 from datetime import date
 
 import pandas as pd
@@ -277,3 +277,53 @@ def test_no_line_is_drawn_across_missing_snapshots_and_hits_sit_on_the_line():
     assert [len(run) for run in solid] == [6]  # only the real 5-minute run is a solid line
     hx, hy = chart.split('class="dot-hit" cx="')[1].split('"')[0], chart.split('class="dot-hit" cx="')[1].split('cy="')[1].split('"')[0]
     assert f'x2="{hx}" y2="{hy}"' in chart  # the gap line ends on the hit dot: it sits on the price line
+
+
+def test_one_exit_button_for_the_day_while_a_trade_is_open(history_client):
+    page = history_client.get("/view/day/2026-12-31").get_data(as_text=True)
+    assert page.count("<form") == 1 and 'action="/view/day/2026-12-31/exit"' in page
+    net_card = page.split('<div class="net">')[1].split("</div>", 2)[-1].split('<form')[0]
+    between = page.split('<div class="net">')[1].split('<details class="card">')[0]
+    assert "<form" in between and "<form" not in net_card  # its own row under the day card, on no card
+    assert ">Exit day</button>" in between and "Exit the open trade now at the live bid?" in between
+    assert "<form" not in page.split('<details class="card">', 1)[1]  # not on the trade cards
+
+
+def test_no_exit_button_once_every_trade_is_closed(client):
+    assert "<form" not in client.get("/view/day/2026-12-30").get_data(as_text=True)
+
+
+def test_exit_button_closes_the_day_without_the_key_and_returns_to_it(history_client, monkeypatch):
+    from technical_analysis_service.execution import paper
+
+    calls = []
+    monkeypatch.setattr(paper, "user_force_exit_day", lambda d: calls.append(d) or {
+        "closed": [{"option": "NIFTY2710525450CE", "exit_price": 44.15},
+                   {"option": "NIFTY2710525450PE", "exit_price": 389.65}], "failed": [], "reason": ""})
+    response = history_client.post("/view/day/2026-12-31/exit")
+    assert calls == [date(2026, 12, 31)] and response.status_code == 303
+    assert response.headers["Location"].startswith("/view/day/2026-12-31?notice=")
+    page = history_client.get(response.headers["Location"]).get_data(as_text=True)
+    assert '<p class="notice">Exited NIFTY2710525450CE at 44.15, NIFTY2710525450PE at 389.65.</p>' in page
+
+
+def test_exit_button_reports_a_failure(history_client, monkeypatch):
+    from technical_analysis_service.execution import paper
+
+    def fail(d):
+        raise RuntimeError("Stale quote")
+
+    monkeypatch.setattr(paper, "user_force_exit_day", fail)
+    page = history_client.get(history_client.post("/view/day/2026-12-31/exit").headers["Location"]).get_data(as_text=True)
+    assert "Could not exit, every trade is still open: Stale quote" in page
+    monkeypatch.setattr(paper, "user_force_exit_day", lambda d: {
+        "closed": [{"option": "A", "exit_price": 1.0}], "failed": [{"option": "B", "error": "db down"}], "reason": ""})
+    page = history_client.get(history_client.post("/view/day/2026-12-31/exit").headers["Location"]).get_data(as_text=True)
+    assert "Exited A at 1.00. Still open, try again: B (db down)." in page
+
+
+def test_only_the_day_exit_path_takes_a_post_without_the_key(client):
+    assert client.post("/view/day/2026-12-31/exit/extra").status_code == 401
+    assert client.post("/view/day/latest/exit").status_code == 401
+    assert client.post("/view/trade/24/exit").status_code == 401
+    assert client.get("/view/day/2026-12-31/exit").status_code in (404, 405)

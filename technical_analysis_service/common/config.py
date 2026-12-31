@@ -217,14 +217,6 @@ def get_sl_divider() -> float:
     return value
 
 
-def get_cascade_n_cap() -> int:
-    """Maximum completed-target count used in stop-loss widening."""
-    value = int(os.getenv("N_CAP", "5"))
-    if value < 0:
-        raise ValueError("N_CAP must be zero or greater")
-    return value
-
-
 def get_paper_trading_capital() -> float:
     value = float(os.getenv("PAPER_TRADING_CAPITAL", "100000"))
     if value <= 0:

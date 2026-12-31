@@ -1,7 +1,6 @@
 from technical_analysis_service.execution.cascade import (
     DEFAULT_OPTION_DELTA,
     compute_anchored_cascade_levels,
-    compute_cascade_levels,
     compute_delta_adjusted_levels,
 )
 
@@ -27,41 +26,24 @@ def test_delta_adjusted_levels_use_default_for_missing_or_invalid_delta() -> Non
     assert invalid.option_delta == DEFAULT_OPTION_DELTA
 
 
-def test_cascade_uses_previous_target_as_base_and_widens_stop() -> None:
-    initial = compute_cascade_levels(409.4, 0, 0.05, 0.02, 10, 5)
-    assert round(initial.target_price, 2) == 429.87
-    assert round(initial.stop_loss_price, 2) == 401.21
-
-    after_t1 = compute_cascade_levels(initial.target_price, 1, 0.05, 0.02, 10, 5)
-    assert round(after_t1.target_price, 2) == 451.36
-    assert round(after_t1.adjusted_sl_pct, 4) == 0.022
-    assert round(after_t1.stop_loss_price, 2) == 420.41
+def test_first_target_sets_a_half_step_target_and_a_stop_halfway_up_the_first_leg() -> None:
+    # 2026-12-31: entry 286.55, move 84.93 (0.6% of NIFTY x delta) -> T1 371.48. Hitting T1: T2 is a 0.3% step,
+    # the stop is halfway between entry and T1 (it was 278.06, below the entry, under the old widening rule).
+    levels = compute_anchored_cascade_levels(base_price=371.48, initial_target_move=84.93, completed_targets=1)
+    assert round(levels.target_price, 2) == 413.95
+    assert round(levels.stop_loss_price, 2) == 329.01
 
 
-def test_cascade_stop_widening_count_is_capped() -> None:
-    levels = compute_cascade_levels(100, 99, 0.05, 0.02, 10, 5)
-    assert levels.effective_n == 5
-    assert levels.adjusted_sl_pct == 0.03
+def test_later_targets_shrink_to_a_quarter_step_and_the_stop_keeps_rising() -> None:
+    t2 = compute_anchored_cascade_levels(413.945, 84.93, 2)  # T2 hit: next step a quarter, stop mid T1-T2
+    assert round(t2.target_price, 2) == 435.18 and round(t2.stop_loss_price, 2) == 392.71
+    t3 = compute_anchored_cascade_levels(t2.target_price, 84.93, 3)  # every later step stays a quarter
+    assert round(t3.target_price - t2.target_price, 4) == round(84.93 * 0.25, 4)
+    assert round(t3.stop_loss_price, 4) == round(t2.target_price - 84.93 * 0.125, 4)
+    assert t3.stop_loss_price > t2.stop_loss_price and t3.completed_targets == 3
 
 
-def test_anchored_cascade_reuses_initial_delta_adjusted_distances() -> None:
-    levels = compute_anchored_cascade_levels(
-        base_price=467.04,
-        initial_target_move=80.04,
-        initial_stop_move=53.36,
-        completed_targets=1,
-        sl_divider=10,
-        n_cap=5,
-    )
-
-    assert round(levels.target_price, 2) == 547.08
-    assert round(levels.adjusted_stop_move, 2) == 58.70
-    assert round(levels.stop_loss_price, 2) == 408.34
-
-
-def test_anchored_cascade_caps_stop_widening() -> None:
-    levels = compute_anchored_cascade_levels(200, 20, 10, 99, 10, 5)
-
-    assert levels.effective_n == 5
-    assert levels.target_price == 220
-    assert levels.stop_loss_price == 185
+def test_completed_targets_must_count_the_target_just_hit() -> None:
+    import pytest
+    with pytest.raises(ValueError):
+        compute_anchored_cascade_levels(371.48, 84.93, 0)

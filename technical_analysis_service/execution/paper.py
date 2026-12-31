@@ -370,41 +370,7 @@ def monitor_open_paper_trades(
                         force_exit_time=_trade_force_exit_time(trade, force_exit_time),
                     )
                 ):
-                    exit_price = executable_bid * (1 - slippage_pct)
-                    quantity = int(trade.get("quantity") or lot_size or 1)
-                    paper_order_id = db.insert_paper_order(
-                        signal_id=signal_id,
-                        order_role="EXIT",
-                        side="SELL",
-                        quantity=quantity,
-                        requested_price=exit_price,
-                        filled_price=exit_price,
-                        status="FILLED",
-                        payload=json_safe(quote.raw),
-                        quote_time=quote.quote_time,
-                        order_type="MARKET",
-                    )
-                    if hasattr(db, "cancel_open_paper_oco_orders"):
-                        db.cancel_open_paper_oco_orders(signal_id)
-                    db.close_paper_trade(
-                        signal_id=signal_id,
-                        exit_price=exit_price,
-                        exit_time=quote.quote_time,
-                        exit_reason="EOD_FORCE_EXIT",
-                        entry_price=entry_price,
-                        lot_size=lot_size,
-                        payload=json_safe(quote.raw),
-                    )
-                    capture_paper_order_charges(
-                        db=db,
-                        kite_client=kite_client,
-                        signal_id=signal_id,
-                        paper_order_id=paper_order_id,
-                        option_symbol=trade["option_symbol"],
-                        side="SELL",
-                        quantity=quantity,
-                        fill_price=exit_price,
-                    )
+                    _exit_at_market(db, kite_client, trade, quote, "EOD_FORCE_EXIT", slippage_pct)
                     closed += 1
                 elif exit_reason == "STOP_LOSS_HIT" or (fixed_exit and exit_reason == "TARGET_HIT"):
                     exit_price = executable_bid * (1 - slippage_pct)
@@ -453,6 +419,93 @@ def monitor_open_paper_trades(
         "closed": closed,
         "failed": failed,
     }
+
+
+USER_FORCE_EXIT = "USER_FORCE_EXIT"
+
+
+def _exit_at_market(db, kite_client: KiteClient, trade: dict, quote: LiveQuote, exit_reason: str,
+                    slippage_pct: float = 0.0) -> float:
+    """Sell the whole position at the live bid: a filled market exit, the open target/stop orders cancelled,
+    the trade closed with exit_reason and its charges captured. Returns the exit price."""
+    signal_id = int(trade["id"])
+    entry_price = float(trade["entry_price"])
+    lot_size = int(trade["lot_size"]) if trade.get("lot_size") else None
+    exit_price = (quote.best_bid_price or quote.last_price) * (1 - slippage_pct)
+    quantity = int(trade.get("quantity") or lot_size or 1)
+    paper_order_id = db.insert_paper_order(
+        signal_id=signal_id,
+        order_role="EXIT",
+        side="SELL",
+        quantity=quantity,
+        requested_price=exit_price,
+        filled_price=exit_price,
+        status="FILLED",
+        payload=json_safe(quote.raw),
+        quote_time=quote.quote_time,
+        order_type="MARKET",
+    )
+    if hasattr(db, "cancel_open_paper_oco_orders"):
+        db.cancel_open_paper_oco_orders(signal_id)
+    db.close_paper_trade(
+        signal_id=signal_id,
+        exit_price=exit_price,
+        exit_time=quote.quote_time,
+        exit_reason=exit_reason,
+        entry_price=entry_price,
+        lot_size=lot_size,
+        payload=json_safe(quote.raw),
+    )
+    capture_paper_order_charges(
+        db=db,
+        kite_client=kite_client,
+        signal_id=signal_id,
+        paper_order_id=paper_order_id,
+        option_symbol=trade["option_symbol"],
+        side="SELL",
+        quantity=quantity,
+        fill_price=exit_price,
+    )
+    return exit_price
+
+
+def user_force_exit_day(trade_date: date, max_stale_seconds: int = 300) -> dict[str, Any]:
+    """Close every open paper trade of trade_date now, together, at live bids (exit reason USER_FORCE_EXIT).
+
+    All of the day's trades go: both straddle legs, production and the option-filter variant, so no trade is
+    left running on its own. A live quote is read for every trade first; if any quote fails, none is closed.
+    Each exit is a filled market order with the open target/stop orders cancelled, the trade closed at its
+    bid (P&L from it) and its charges captured, as at the 15:15 exit.
+
+    Returns {"closed": [{"option", "exit_price"}], "failed": [{"option", "error"}], "reason"}; nothing open
+    gives an empty list and a reason."""
+    settings = get_settings()
+    db = get_database_client(settings)
+    db.connect()
+    try:
+        trades = db.list_open_paper_trades_on(trade_date)
+        if not trades:
+            return {"closed": [], "reason": "No open trade on this date."}
+        kite_client = KiteClient(settings)
+        kite_client.authenticate()
+        quotes = [fetch_live_option_quote(kite_client, t["option_symbol"], max_stale_seconds=max_stale_seconds)
+                  for t in trades]  # all or nothing: a failed quote raises before any exit
+        spot = _monitor_spot(kite_client, trades[0]["symbol"])
+        closed, failed = [], []
+        for trade, quote in zip(trades, quotes):  # one failing exit does not stop the others
+            try:
+                _save_quote(db, int(trade["id"]), trade["option_symbol"], quote, spot)
+                exit_price = _exit_at_market(db, kite_client, trade, quote, USER_FORCE_EXIT)
+                closed.append({"option": trade["option_symbol"], "exit_price": exit_price})
+            except Exception as exc:
+                try:
+                    db.conn.rollback()
+                except Exception:
+                    pass
+                failed.append({"option": trade["option_symbol"], "error": str(exc)})
+        return {"closed": closed, "failed": failed, "reason": ""}
+    finally:
+        db.close()
 
 
 def _monitor_spot(kite_client: KiteClient, symbol: str) -> float | None:

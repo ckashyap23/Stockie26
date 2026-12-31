@@ -3,10 +3,11 @@
     /view/day/YYYY-MM-DD     the trades placed on that date (production, straddle legs, variant)
     /view                    redirects to today's date (IST)
 
-    POST /view/trade/<id>/exit   closes one open trade now at the live bid (exit reason USER_FORCE_EXIT)
+    POST /view/day/YYYY-MM-DD/exit   closes every open trade of that date now, together, at live bids
+                                     (exit reason USER_FORCE_EXIT)
 
-It opens without the service API key (see app.py): anyone with the link can read it, and can exit an
-open paper trade with its Exit button (after a confirm prompt). It sends X-Robots-Tag: noindex. Every other page and the API still need
+It opens without the service API key (see app.py): anyone with the link can read it, and can exit the
+day's open paper trades with the Exit button on the day card (after a confirm prompt). It sends X-Robots-Tag: noindex. Every other page and the API still need
 TECHNICAL_ANALYSIS_API_KEY.
 
 The day's Net P&L at the top adds up every production trade of the day (both legs of a straddle).
@@ -31,7 +32,7 @@ from flask import Response, abort, redirect, request
 
 VIEW_PREFIX = "/view"
 DAY_PATH = f"{VIEW_PREFIX}/day"
-_EXIT_PATH = re.compile(rf"^{VIEW_PREFIX}/trade/\d+/exit$")
+_EXIT_PATH = re.compile(rf"^{DAY_PATH}/\d{{4}}-\d{{2}}-\d{{2}}/exit$")
 PRODUCTION = "Production"
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -63,7 +64,7 @@ def register_viewer(app) -> None:
     app.add_url_rule(VIEW_PREFIX, "viewer_today", _today, methods=["GET"])
     app.add_url_rule(f"{VIEW_PREFIX}/", "viewer_today_slash", _today, methods=["GET"])
     app.add_url_rule(f"{DAY_PATH}/<day>", "viewer_day", day_view, methods=["GET"])
-    app.add_url_rule(f"{VIEW_PREFIX}/trade/<int:signal_id>/exit", "viewer_exit", exit_trade, methods=["POST"])
+    app.add_url_rule(f"{DAY_PATH}/<day>/exit", "viewer_exit_day", exit_day, methods=["POST"])
 
 
 def is_viewer_path(path: str) -> bool:
@@ -74,25 +75,26 @@ def is_viewer_exit_path(path: str) -> bool:
     return bool(_EXIT_PATH.match(path))
 
 
-def exit_trade(signal_id: int):
-    """The card's Exit button: close the trade at the live bid, then back to its day page with a notice."""
+def exit_day(day: str):
+    """The day card's Exit button: close all of the day's open trades now, then back to the page with a notice."""
     try:
-        day = date.fromisoformat(request.form.get("day", "")).isoformat()
+        trade_date = date.fromisoformat(day)
     except ValueError:
-        day = datetime.now(IST).date().isoformat()
-    from technical_analysis_service.execution.paper import user_force_exit_paper_trade
-
-    try:
-        result = user_force_exit_paper_trade(signal_id)
-        if result["closed"]:
-            notice = f"Trade exited at {result['exit_price']:,.2f}."
-        else:
-            notice = result["reason"]
-    except Exception as exc:
-        notice = f"Could not exit the trade, it is still open: {exc}"
+        abort(404)
     from urllib.parse import urlencode
 
-    return redirect(f"{DAY_PATH}/{day}?{urlencode({'notice': notice[:300]})}", code=303)
+    from technical_analysis_service.execution.paper import user_force_exit_day
+
+    try:
+        result = user_force_exit_day(trade_date)
+        closed, failed = result["closed"], result.get("failed", [])
+        notice = ("Exited " + ", ".join(f"{c['option']} at {c['exit_price']:,.2f}" for c in closed) + "."
+                  if closed else result["reason"])
+        if failed:
+            notice += " Still open, try again: " + ", ".join(f"{f['option']} ({f['error']})" for f in failed) + "."
+    except Exception as exc:
+        notice = f"Could not exit, every trade is still open: {exc}"
+    return redirect(f"{DAY_PATH}/{trade_date.isoformat()}?{urlencode({'notice': notice[:300]})}", code=303)
 
 
 def _today():
@@ -118,6 +120,7 @@ def day_view(day: str) -> Response:
     history = load_trade_history(shown["_signal_id"].dropna().astype(int).tolist()) \
         if "_signal_id" in shown.columns else {}
     return _page(trade_date, day_net_pnl(shown), _cards(add_nifty_marks(shown, history), history), error,
+                 exit_form=_exit_form(trade_date, shown),
                  notice=request.args.get("notice", "")[:300])
 
 
@@ -246,23 +249,9 @@ def _cards(trades: pd.DataFrame, history: dict[int, dict] | None = None) -> str:
         cards.append(
             '<details class="card"><summary>'
             f'<span class="option">{_fmt("Option", row.get("Option"))}{tag}</span>{net_html}'
-            f'</summary><dl>{"".join(fields)}</dl>{_trade_chart(row, history or {})}{_exit_form(row, closed)}'
-            '</details>'
+            f'</summary><dl>{"".join(fields)}</dl>{_trade_chart(row, history or {})}</details>'
         )
     return "".join(cards)
-
-
-def _exit_form(row, closed: bool) -> str:
-    """An Exit button on an open trade: sells it now at the live bid, after a confirm prompt."""
-    sid = row.get("_signal_id")
-    if closed or sid is None or pd.isna(sid):
-        return ""
-    option = html.escape(str(row.get("Option") or "this trade"))
-    day = html.escape(str(row.get("Trade Date") or "")[:10])
-    prompt = html.escape(json.dumps(f"Exit {row.get('Option') or 'this trade'} now at the live bid?"))
-    return (f'<form class="exit" method="post" action="{VIEW_PREFIX}/trade/{int(sid)}/exit" '
-            f'onsubmit="return confirm({prompt})"><input type="hidden" name="day" value="{day}">'
-            f'<button type="submit">Exit {option} now</button></form>')
 
 
 # Chart geometry (SVG viewBox units); the SVG scales to the card's width.
@@ -490,7 +479,22 @@ def _headline(day: dict | None) -> str:
             f'<b class="{tone}">{_money(value)}</b>{source}</div>')
 
 
-def _page(trade_date: date, day: dict | None, body: str, error: str = "", notice: str = "") -> Response:
+def _exit_form(trade_date: date, trades: pd.DataFrame) -> str:
+    """One Exit button for the whole day, while any trade is open: every open trade goes together."""
+    if trades.empty or "Status" not in trades.columns:
+        return ""
+    open_ = trades[trades["Status"].astype(str).str.upper() != "CLOSED"]
+    if open_.empty:
+        return ""
+    n = len(open_)
+    what = "the open trade" if n == 1 else f"all {n} open trades"
+    prompt = html.escape(json.dumps(f"Exit {what} now at the live bid?"))
+    return (f'<form class="exit" method="post" action="{DAY_PATH}/{trade_date.isoformat()}/exit" '
+            f'onsubmit="return confirm({prompt})"><button type="submit">Exit day</button></form>')
+
+
+def _page(trade_date: date, day: dict | None, body: str, error: str = "", notice: str = "",
+          exit_form: str = "") -> Response:
     err = f'<p class="error">{html.escape(error)}</p>' if error else ""
     err += f'<p class="notice">{html.escape(notice)}</p>' if notice else ""
     page = f"""<!doctype html>
@@ -502,7 +506,7 @@ def _page(trade_date: date, day: dict | None, body: str, error: str = "", notice
 <style>{STYLE}</style>
 </head><body><main>
 <h1>Paper trades <span class="date">{trade_date.strftime("%a %d %b %Y")}</span></h1>
-{err}{_headline(day)}{body}
+{err}{_headline(day)}{exit_form}{body}
 <p class="foot">Paper trades only. Times in IST.</p>
 </main><script>{SCRIPT}</script></body></html>"""
     response = Response(page, mimetype="text/html")
@@ -526,9 +530,9 @@ h1 .date{color:var(--muted);font-weight:500;font-size:15px;text-align:right}
 .empty,.foot{color:var(--muted)}
 .foot{font-size:12px;margin-top:20px;text-align:center}
 .notice{background:#eef4ff;border:1px solid #c7d7fe;color:#3538cd;border-radius:10px;padding:10px 12px;font-size:14px}
-.exit{margin:4px 0 14px}
+.exit{margin:0 0 14px}
 .exit button{width:100%;padding:11px;border:1px solid var(--neg);background:#fff;color:var(--neg);border-radius:10px;
-font-size:15px;font-weight:600;cursor:pointer}
+font:inherit;font-weight:600;cursor:pointer}
 .error{background:#fef3f2;color:var(--neg);border:1px solid #fecdca;border-radius:8px;padding:10px}
 .net-head{display:flex;justify-content:space-between;align-items:center}
 .tag,.status{border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600}

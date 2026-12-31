@@ -1580,6 +1580,28 @@ class SupabaseDatabaseClient:
             )
             return [dict(r) for r in cur.fetchall()]
 
+    def list_open_paper_trades_on(self, trade_date: date) -> list[dict]:
+        """Every open paper trade of trade_date, all symbols and model versions (production, variant), with
+        the same fields as list_open_paper_trades."""
+        self.ensure_paper_trade_tables()
+        from psycopg2.extras import RealDictCursor
+
+        with self.conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT s.*, r.id AS paper_trade_result_id, r.entry_price,
+                       r.entry_time, r.current_price, r.current_quote_time,
+                       r.pnl_points, r.pnl_per_lot, r.return_pct
+                FROM "PaperExecutionSignal" s
+                JOIN "PaperTradeResult" r
+                  ON r.paper_execution_signal_id = s.id
+                WHERE s.paper_trade_date = %s AND s.status = 'OPEN' AND r.status = 'OPEN'
+                ORDER BY s.id
+                """,
+                (trade_date,),
+            )
+            return [dict(r) for r in cur.fetchall()]
+
     def list_paper_trade_results(
         self,
         trade_date: date,
@@ -2127,26 +2149,23 @@ class SupabaseDatabaseClient:
         trigger: str,
         payload: dict | None = None,
     ):
-        """Advance using fixed moves anchored to the initial delta-adjusted levels."""
+        """Advance one target: a smaller next target, the stop halfway back down the leg just completed."""
         from psycopg2.extras import Json
-        from technical_analysis_service.common.config import get_cascade_n_cap
         from technical_analysis_service.execution.cascade import compute_anchored_cascade_levels
 
         with self.conn.cursor() as cur:
             cur.execute(
-                '''SELECT target_1_price, initial_target_move, initial_stop_move,
-                          COALESCE(sl_divider, 10), COALESCE(completed_targets, 0)
+                '''SELECT target_1_price, initial_target_move, COALESCE(completed_targets, 0)
                    FROM "PaperExecutionSignal" WHERE id=%s FOR UPDATE''',
                 (signal_id,),
             )
             row = cur.fetchone()
-            if not row or row[0] is None or row[1] is None or row[2] is None:
+            if not row or row[0] is None or row[1] is None:
                 return None
-            completed_targets = int(row[4]) + 1
+            completed_targets = int(row[2]) + 1
             levels = compute_anchored_cascade_levels(
                 base_price=float(row[0]), completed_targets=completed_targets,
-                initial_target_move=float(row[1]), initial_stop_move=float(row[2]),
-                sl_divider=float(row[3]), n_cap=get_cascade_n_cap(),
+                initial_target_move=float(row[1]),
             )
             cur.execute(
                 """

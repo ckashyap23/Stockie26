@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -12,6 +12,7 @@ from technical_analysis_service.execution.paper import (
     monitor_open_paper_trades,
     resolve_exit_reason,
     should_force_eod_exit,
+    user_force_exit_day,
 )
 from technical_analysis_service.common.config import (
     get_probe_target_pct,
@@ -259,6 +260,91 @@ class PaperExecutionTests(unittest.TestCase):
         self.assertEqual(db.close_paper_trade.call_args.kwargs["exit_price"], 101.0)
         capture_charges_mock.assert_called_once()
 
+
+    @staticmethod
+    def _quote(symbol, bid):
+        return LiveQuote(
+            symbol=f"NFO:{symbol}", last_price=bid + 0.5,
+            quote_time=datetime(2026, 12, 30, 13, 50, tzinfo=timezone(timedelta(hours=5, minutes=30))),
+            best_bid_price=bid, best_bid_quantity=65, best_ask_price=bid + 1, best_ask_quantity=65, raw={},
+        )
+
+    @staticmethod
+    def _straddle():
+        legs = [{"id": i, "symbol": "NIFTY", "option_symbol": sym, "entry_price": entry, "lot_size": 65,
+                 "quantity": 260, "target_1_price": None, "stop_loss_price": None}
+                for i, sym, entry in ((30, "NIFTY2710525450CE", 195.8), (31, "NIFTY2710525450PE", 120.0))]
+        variant = {"id": 32, "symbol": "NIFTY", "option_symbol": "NIFTY2711225000CE", "entry_price": 455.6,
+                   "lot_size": 65, "quantity": 195, "target_1_price": 600.0, "stop_loss_price": 400.0}
+        return legs + [variant]
+
+    @patch("technical_analysis_service.execution.paper._monitor_spot", return_value=25150.0)
+    @patch("technical_analysis_service.execution.paper.capture_paper_order_charges")
+    @patch("technical_analysis_service.execution.paper.fetch_live_option_quote")
+    @patch("technical_analysis_service.execution.paper.KiteClient")
+    @patch("technical_analysis_service.execution.paper.get_database_client")
+    @patch("technical_analysis_service.execution.paper.get_settings")
+    def test_user_exit_closes_every_open_trade_of_the_day_at_its_bid(
+        self, get_settings_mock, get_database_client_mock, kite_client_mock, fetch_quote_mock,
+        capture_charges_mock, spot_mock,
+    ) -> None:
+        db = Mock()
+        get_database_client_mock.return_value = db
+        db.list_open_paper_trades_on.return_value = self._straddle()
+        db.insert_paper_order.side_effect = [101, 102, 103]
+        bids = {"NIFTY2710525450CE": 44.15, "NIFTY2710525450PE": 389.65, "NIFTY2711225000CE": 541.35}
+        fetch_quote_mock.side_effect = lambda kite, sym, max_stale_seconds: self._quote(sym, bids[sym])
+
+        result = user_force_exit_day(date(2026, 12, 30))
+
+        db.list_open_paper_trades_on.assert_called_once_with(date(2026, 12, 30))
+        self.assertEqual([c["exit_price"] for c in result["closed"]], [44.15, 389.65, 541.35])
+        self.assertEqual(result["failed"], [])
+        closes = db.close_paper_trade.call_args_list
+        self.assertEqual([c.kwargs["signal_id"] for c in closes], [30, 31, 32])
+        self.assertTrue(all(c.kwargs["exit_reason"] == "USER_FORCE_EXIT" for c in closes))
+        self.assertEqual([c.kwargs["entry_price"] for c in closes], [195.8, 120.0, 455.6])
+        self.assertEqual([c.kwargs["quantity"] for c in db.insert_paper_order.call_args_list], [260, 260, 195])
+        self.assertEqual([c.args[0] for c in db.cancel_open_paper_oco_orders.call_args_list], [30, 31, 32])
+        self.assertEqual([c.kwargs["paper_order_id"] for c in capture_charges_mock.call_args_list], [101, 102, 103])
+        self.assertEqual(db.record_paper_trade_quote.call_count, 3)
+        db.close.assert_called_once()
+
+    @patch("technical_analysis_service.execution.paper.capture_paper_order_charges")
+    @patch("technical_analysis_service.execution.paper.fetch_live_option_quote")
+    @patch("technical_analysis_service.execution.paper.KiteClient")
+    @patch("technical_analysis_service.execution.paper.get_database_client")
+    @patch("technical_analysis_service.execution.paper.get_settings")
+    def test_user_exit_closes_nothing_when_any_quote_fails(
+        self, get_settings_mock, get_database_client_mock, kite_client_mock, fetch_quote_mock, capture_charges_mock,
+    ) -> None:
+        db = Mock()
+        get_database_client_mock.return_value = db
+        db.list_open_paper_trades_on.return_value = self._straddle()
+        fetch_quote_mock.side_effect = [self._quote("NIFTY2710525450CE", 44.15), RuntimeError("Stale quote")]
+
+        with self.assertRaises(RuntimeError):
+            user_force_exit_day(date(2026, 12, 30))
+
+        db.insert_paper_order.assert_not_called()
+        db.close_paper_trade.assert_not_called()
+        db.close.assert_called_once()
+
+    @patch("technical_analysis_service.execution.paper.KiteClient")
+    @patch("technical_analysis_service.execution.paper.get_database_client")
+    @patch("technical_analysis_service.execution.paper.get_settings")
+    def test_user_exit_with_nothing_open_changes_nothing(
+        self, get_settings_mock, get_database_client_mock, kite_client_mock,
+    ) -> None:
+        db = Mock()
+        get_database_client_mock.return_value = db
+        db.list_open_paper_trades_on.return_value = []
+
+        result = user_force_exit_day(date(2026, 12, 30))
+
+        self.assertEqual(result["closed"], [])
+        kite_client_mock.assert_not_called()
+        db.close_paper_trade.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()
