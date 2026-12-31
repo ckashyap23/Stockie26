@@ -50,7 +50,8 @@ class StockieVectorBTAdapterTest(unittest.TestCase):
             "total_charges": 111.60,
         }])
 
-        with patch.dict("os.environ", {"TARGET_PCT_EFFECTIVE": "0.006", "SL_PCT_EFFECTIVE": "0.004"}):
+        with patch.dict("os.environ", {"TARGET_PCT_EFFECTIVE": "0.006", "SL_PCT_EFFECTIVE": "0.004",
+                                       "PAPER_TRADING_CAPITAL": "100000", "PAPER_CAPITAL_PER_TRADE_PCT": "1"}):
             replay = apply_current_policy_levels(fills)
 
         self.assertEqual(replay.loc[0, "target_1_pct"], 0.006)

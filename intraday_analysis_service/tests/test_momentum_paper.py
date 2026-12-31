@@ -11,6 +11,13 @@ from intraday_analysis_service.live.market import IST, Quote
 DAY = date(2026, 12, 21)   # a Monday; weekly expiry is the next day in these fixtures
 
 
+
+@pytest.fixture(autouse=True)
+def _capital_settings(monkeypatch):
+    """The entry needs both capital settings from the environment; tests that check them override these."""
+    monkeypatch.setenv("PAPER_TRADING_CAPITAL", "1000000")
+    monkeypatch.setenv("INTRADAY_CAPITAL_PCT", "0.5")
+
 def candles(prices=None):
     prices = prices or [26000, 25990, 25970, 25960, 25950, 25930]
     times = [time(9, 15 + 5 * i) if 15 + 5 * i < 60 else time(10, 15 + 5 * i - 60) for i in range(6)]
@@ -110,7 +117,9 @@ def test_expiry_day_and_option_choice():
 
 # --- steps ----------------------------------------------------------------------------------------
 
-def test_full_day_plan_enter_exit():
+def test_full_day_plan_enter_exit(monkeypatch):
+    monkeypatch.setenv("PAPER_TRADING_CAPITAL", "1000000")
+    monkeypatch.setenv("INTRADAY_CAPITAL_PCT", "0.5")
     store, market = FakeStore(), FakeMarket()
     r = mp.plan(store, market, DAY, at(9, 46))
     assert r["status"] == "PLANNED" and store.row["direction"] == "PUT"
@@ -119,23 +128,25 @@ def test_full_day_plan_enter_exit():
     r = mp.enter(store, market, DAY, at(14, 45, 5))
     assert r["status"] == "OPEN"
     assert store.row["option_symbol"] == "NIFTY26D2225950PE" and store.row["entry_price"] == 101.0
-    assert store.row["quantity"] == 65
+    assert store.row["quantity"] == 76 * 65  # half of 10 lakh at 101 x 65 a lot: 76 lots
+    assert store.row["details"]["capital_budget"] == 500_000 and store.row["details"]["lots"] == 76
 
+    Q = 76 * 65
     market.spot_price, market.bid, market.ask = 25900.0, 110.0, 111.0
     r = mp.exit_trade(store, market, DAY, at(15, 15, 2))
     assert r["status"] == "CLOSED" and store.row["exit_price"] == 110.0
-    assert store.row["pnl"] == pytest.approx((110 - 101) * 65)
+    assert store.row["pnl"] == pytest.approx((110 - 101) * Q)
     assert store.row["spot_return_pct"] == pytest.approx(100 * -(25900 / 25930 - 1))
 
     # charges: a BUY at the entry and a SELL at the exit, priced as one MIS round trip
     (orders,) = market.charged
     assert [(o["transaction_type"], o["average_price"], o["quantity"], o["product"]) for o in orders] == \
-        [("BUY", 101.0, 65, "MIS"), ("SELL", 110.0, 65, "MIS")]
-    total = 21.0 + 20.0 + 110.0 * 65 * 0.001
+        [("BUY", 101.0, Q, "MIS"), ("SELL", 110.0, Q, "MIS")]
+    total = 21.0 + 20.0 + 110.0 * Q * 0.001
     assert store.row["charges_status"] == "CALCULATED"
     assert store.row["total_charges"] == pytest.approx(total)
-    assert store.row["net_pnl"] == pytest.approx((110 - 101) * 65 - total)
-    assert store.row["net_return_pct"] == pytest.approx(100 * ((110 - 101) * 65 - total) / (101 * 65))
+    assert store.row["net_pnl"] == pytest.approx((110 - 101) * Q - total)
+    assert store.row["net_return_pct"] == pytest.approx(100 * ((110 - 101) * Q - total) / (101 * Q))
     assert r["net_pnl"] == pytest.approx(store.row["net_pnl"])
 
 
@@ -254,3 +265,41 @@ def test_plan_skips_only_a_scored_and_set_flag(flagged, status):
     store = FakeStore(flagged=flagged)   # None: no scored flag row, so no straddle is taken either
     assert mp.plan(store, FakeMarket(), DAY, at(9, 46))["status"] == status
     assert store.row["bigday_flagged"] is flagged
+
+
+def test_size_is_the_lots_the_capital_share_buys(monkeypatch):
+    assert mp.lots_for(500_000, 101.0, 65) == 76 and mp.lots_for(6_000, 101.0, 65) == 0
+    monkeypatch.setenv("PAPER_TRADING_CAPITAL", "1000000")
+    monkeypatch.setenv("INTRADAY_CAPITAL_PCT", "1")
+    store, market = FakeStore(), FakeMarket()
+    mp.plan(store, market, DAY, at(9, 46))
+    mp.enter(store, market, DAY, at(14, 45, 5))
+    assert store.row["quantity"] == 152 * 65  # all of it once the hit rate earns it
+
+
+def test_entry_fails_when_the_capital_buys_no_lot(monkeypatch):
+    monkeypatch.setenv("PAPER_TRADING_CAPITAL", "5000")
+    monkeypatch.setenv("INTRADAY_CAPITAL_PCT", "0.5")
+    store, market = FakeStore(), FakeMarket()
+    mp.plan(store, market, DAY, at(9, 46))
+    r = mp.enter(store, market, DAY, at(14, 45, 5))
+    assert r["status"] == "FAILED" and "cannot buy one lot" in store.row["reason"]
+
+
+@pytest.mark.parametrize("capital,pct,message", [
+    (None, "0.5", "PAPER_TRADING_CAPITAL is not set"),
+    ("1000000", None, "INTRADAY_CAPITAL_PCT is not set"),
+    ("10,00,000", "0.5", "must be a plain number"),
+    ("1000000", "50", "between 0 and 1"),
+])
+def test_entry_needs_the_capital_settings_and_touches_nothing_without_them(monkeypatch, capital, pct, message):
+    for name, value in (("PAPER_TRADING_CAPITAL", capital), ("INTRADAY_CAPITAL_PCT", pct)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    store, market = FakeStore(), FakeMarket()
+    mp.plan(store, market, DAY, at(9, 46))
+    with pytest.raises(RuntimeError, match=message):
+        mp.enter(store, market, DAY, at(14, 45, 5))
+    assert store.row["status"] == "PLANNED"  # left for the scheduler's retry once the setting is fixed

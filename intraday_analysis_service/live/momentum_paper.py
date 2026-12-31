@@ -13,8 +13,10 @@ plan   Reads the day's daily prediction and the first six 5-minute candles (09:1
          - |morning move| >= 0.25%, where morning move = close of the 09:40 candle / previous official close - 1.
        Direction: CALL if the morning move is up, PUT if down.
 enter  At 14:45 (window to 14:55): if NIFTY is still beyond today's open in the planned direction (above it
-       for a CALL, below it for a PUT), buys one lot of the at-the-money CALL or PUT of the nearest expiry
-       after today, at the live ask. Otherwise the morning move has reversed and the day is recorded as
+       for a CALL, below it for a PUT), buys the at-the-money CALL or PUT of the nearest expiry
+       after today, at the live ask: as many lots as INTRADAY_CAPITAL_PCT of PAPER_TRADING_CAPITAL
+       buys at that ask. Both are read from the environment and required: missing, the entry fails
+       (status unchanged, exit code 1) before any quote is read. Otherwise the morning move has reversed and the day is recorded as
        SKIPPED_REVERSED with the 14:45 spot.
 exit   At 15:15 (forced, no target or stop): sells at the live bid and records NIFTY and option returns,
        then the round trip's charges and net P&L (see live/charges.py).
@@ -33,6 +35,7 @@ from datetime import date, datetime, time
 
 import pandas as pd
 
+from intraday_analysis_service.config import momentum_capital_pct, paper_capital
 from intraday_analysis_service.live.charges import charge_fields, round_trip_orders
 from intraday_analysis_service.live.market import IST, KiteMarket
 from intraday_analysis_service.live.store import Store
@@ -145,6 +148,7 @@ def enter(store: Store, market: KiteMarket, day: date, now: datetime) -> dict:
         store.save(STRATEGY, day, status="FAILED", reason=f"entry window missed (ran at {now:%H:%M:%S})")
         return dict(step="enter", status="FAILED", reason="entry window missed")
 
+    budget = paper_capital() * momentum_capital_pct()  # required settings: fail before touching the market
     spot = market.spot()
     if not still_holds(row["direction"], row.get("day_open"), spot.last):
         side = "below" if row["direction"] == "CALL" else "above"
@@ -159,12 +163,23 @@ def enter(store: Store, market: KiteMarket, day: date, now: datetime) -> dict:
     q = market.quote(f"NFO:{option['tradingsymbol']}")
     price = q.ask or q.last
     lot = int(option["lot_size"])
+    lots = lots_for(budget, price, lot)
+    if lots < 1:
+        reason = f"capital {budget:,.0f} cannot buy one lot of {option['tradingsymbol']} at {price:.2f}"
+        store.save(STRATEGY, day, status="FAILED", reason=reason)
+        return dict(step="enter", status="FAILED", reason=reason)
     store.save(STRATEGY, day, status="OPEN", reason=None, option_symbol=option["tradingsymbol"],
                option_type=option["instrument_type"], strike=float(option["strike"]), expiry=option["expiry"],
-               lot_size=lot, quantity=lot, entry_time=now, entry_spot=spot.last, entry_bid=q.bid,
+               lot_size=lot, quantity=lots * lot, entry_time=now, entry_spot=spot.last, entry_bid=q.bid,
                entry_ask=q.ask, entry_price=price,
-               details=dict(entry_quote_time=q.time.isoformat(), entry_price_source="ask" if q.ask else "last"))
+               details=dict(entry_quote_time=q.time.isoformat(), entry_price_source="ask" if q.ask else "last",
+                            capital_budget=budget, lots=lots))
     return dict(step="enter", status="OPEN", option=option["tradingsymbol"], price=price, spot=spot.last)
+
+
+def lots_for(budget: float, price: float, lot_size: int) -> int:
+    """Whole lots the budget buys at price (premium only), never more than the budget."""
+    return int(budget // (float(price) * int(lot_size))) if price > 0 and lot_size > 0 else 0
 
 
 def exit_trade(store: Store, market: KiteMarket, day: date, now: datetime) -> dict:

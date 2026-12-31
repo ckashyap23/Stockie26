@@ -34,7 +34,7 @@ INTRADAY_STRATEGY_DEFINITIONS: dict[str, str] = {
         "Direction: CALL or PUT\n"
         "09:46: on a NO_POSITION day that is not an expiry day, if NIFTY moved at least 0.25% "
         "from the previous close to the 09:40 candle close, plan a trade in that direction.\n"
-        "14:45: buy 1 lot of the at-the-money option on the nearest expiry at the ask.\n"
+        "14:45: buy the at-the-money option on the nearest expiry at the ask, sized to 50% of the capital.\n"
         "15:15: forced exit at the bid. No target or stop. Charges (Kite contract note) give the net P&L.\n"
         "Backtest (NIFTY move, no option costs): 2024-2025 about 0.00% per trade; "
         "2026 +0.034% per trade, 55% right, 123 trades."

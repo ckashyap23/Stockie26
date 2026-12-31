@@ -218,7 +218,7 @@ def get_sl_divider() -> float:
 
 
 def get_paper_trading_capital() -> float:
-    value = float(os.getenv("PAPER_TRADING_CAPITAL", "100000"))
+    value = float(os.getenv("PAPER_TRADING_CAPITAL", "1000000"))
     if value <= 0:
         raise ValueError("PAPER_TRADING_CAPITAL must be greater than zero")
     return value

@@ -34,6 +34,33 @@ def _pct(name: str, default: float) -> float:
     return float(raw) if raw not in (None, "") else default
 
 
+def _required_number(name: str) -> float:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        raise RuntimeError(f"{name} is not set; set it in the service's Variables (Railway) or intraday_analysis_service/.env.")
+    try:
+        return float(raw)
+    except ValueError:
+        raise RuntimeError(f"{name} must be a plain number, got {raw!r}") from None
+
+
+def paper_capital() -> float:
+    """PAPER_TRADING_CAPITAL, required: the paper account in rupees, e.g. 1000000."""
+    value = _required_number("PAPER_TRADING_CAPITAL")
+    if value <= 0:
+        raise RuntimeError("PAPER_TRADING_CAPITAL must be greater than zero")
+    return value
+
+
+def momentum_capital_pct() -> float:
+    """INTRADAY_CAPITAL_PCT, required: share of the capital an IntradayMomentum trade may spend on premium,
+    a fraction in (0, 1], e.g. 0.5. Raise it to 1 once the strategy's hit rate has held above 70%."""
+    value = _required_number("INTRADAY_CAPITAL_PCT")
+    if not 0 < value <= 1:
+        raise RuntimeError("INTRADAY_CAPITAL_PCT must be a fraction between 0 and 1, e.g. 0.5")
+    return value
+
+
 @dataclass(frozen=True)
 class BacktestConfig:
     """Fixed before looking at results. Percentages are moves of the NIFTY index, as fractions."""
