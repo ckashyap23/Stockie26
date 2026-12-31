@@ -303,6 +303,7 @@ def monitor_open_paper_trades(
             symbol=symbol,
             model_version=model_version,
         )
+        spot = _monitor_spot(kite_client, symbol) if trades else None
         for trade in trades:
             signal_id = int(trade["id"])
             try:
@@ -311,6 +312,7 @@ def monitor_open_paper_trades(
                     trade["option_symbol"],
                     max_stale_seconds=max_stale_seconds,
                 )
+                _save_quote(db, signal_id, trade["option_symbol"], quote, spot)
                 entry_price = float(trade["entry_price"])
                 lot_size = int(trade["lot_size"]) if trade.get("lot_size") else None
                 executable_bid = quote.best_bid_price or quote.last_price
@@ -451,6 +453,27 @@ def monitor_open_paper_trades(
         "closed": closed,
         "failed": failed,
     }
+
+
+def _monitor_spot(kite_client: KiteClient, symbol: str) -> float | None:
+    """NIFTY at this monitor run, stored next to each option quote. Never fails the monitor."""
+    try:
+        return _float_or_none(_fetch_live_underlying_quote(kite_client, symbol).get("last_price"))
+    except Exception as exc:  # noqa: BLE001
+        print(f"WARN underlying quote for the quote log failed: {exc}")
+        return None
+
+
+def _save_quote(db, signal_id: int, option_symbol: str, quote: LiveQuote, spot: float | None) -> None:
+    """Keep the quote in PaperTradeQuote. A failure here is logged and never stops the monitor."""
+    try:
+        db.record_paper_trade_quote(signal_id, option_symbol, quote, spot)
+    except Exception as exc:  # noqa: BLE001
+        try:
+            db.conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        print(f"WARN paper quote not saved for signal {signal_id}: {exc}")
 
 
 def fetch_live_option_quote(

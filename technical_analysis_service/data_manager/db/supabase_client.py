@@ -10,6 +10,7 @@ from technical_analysis_service.common.models import OptionInstrument, WatchedIn
 
 _MIGRATIONS = Path(__file__).resolve().parent / "migrations"
 _BIGDAY_MIGRATION = _MIGRATIONS / "052_add_bigday_straddle.sql"
+_PAPER_QUOTE_MIGRATION = _MIGRATIONS / "054_paper_trade_quote.sql"
 
 
 def _float_or_none(value: Any) -> float | None:
@@ -1274,6 +1275,7 @@ class SupabaseDatabaseClient:
                     ON "PaperTradeEvent" (paper_execution_signal_id, event_time)
             """)
             cur.execute(_BIGDAY_MIGRATION.read_text(encoding="utf-8"))
+            cur.execute(_PAPER_QUOTE_MIGRATION.read_text(encoding="utf-8"))
         self.conn.commit()
 
     def prepare_paper_execution_signals(
@@ -2055,6 +2057,39 @@ class SupabaseDatabaseClient:
             count = cur.rowcount
         self.conn.commit()
         return count
+
+    def record_paper_trade_quote(
+        self,
+        signal_id: int,
+        option_symbol: str,
+        quote,
+        underlying_price: float | None = None,
+    ) -> None:
+        """Keep one live quote the paper monitor read (PaperTradeQuote); a repeat of the same quote time is skipped."""
+        raw = quote.raw if isinstance(getattr(quote, "raw", None), dict) else {}
+
+        def _int(value):
+            try:
+                return int(value) if value is not None else None
+            except (TypeError, ValueError):
+                return None
+
+        with self.conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO "PaperTradeQuote" (
+                    paper_execution_signal_id, option_symbol, quote_time, last_price,
+                    bid_price, bid_quantity, ask_price, ask_quantity, volume, open_interest, underlying_price
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (paper_execution_signal_id, quote_time) DO NOTHING
+                """,
+                (
+                    signal_id, option_symbol, quote.quote_time, quote.last_price,
+                    quote.best_bid_price, quote.best_bid_quantity, quote.best_ask_price, quote.best_ask_quantity,
+                    _int(raw.get("volume")), _int(raw.get("oi")), underlying_price,
+                ),
+            )
+        self.conn.commit()
 
     def update_paper_trade_mtm(
         self,
