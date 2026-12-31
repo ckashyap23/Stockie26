@@ -124,3 +124,133 @@ def test_card_fields_are_in_the_agreed_order(client):
     labels = [part.split("</dt>")[0] for part in card.split("<dt>")[1:]]
     assert labels == ["Direction", "Prediction Strategy", "Qty", "Lots", "Entry", "Entry Time", "Exit",
                       "Exit Time", "Exit Reason", "Target", "Stop", "Gross P&amp;L", "Charges"]
+
+
+# --- NIFTY at entry / exit / now, and the 5-minute chart -------------------------------------------------
+
+from datetime import datetime, timedelta, timezone
+
+from technical_analysis_service import trade_viewer
+
+UTC = timezone.utc
+ENTRY = datetime(2026, 12, 31, 3, 57, tzinfo=UTC)  # 09:27 IST
+
+
+def _quotes(prices, nifty0=25070.0):
+    return [{"time": ENTRY + timedelta(minutes=5 * (i + 1)), "price": p, "nifty": nifty0 + i} for i, p in enumerate(prices)]
+
+
+def _history_trades():
+    open_ = _trade("2026-12-31", "NIFTY2711225050CE", "CALL", 300.0, None, None, 0, status="OPEN", target=480.0, stop=270.0)
+    stopped = _trade("2026-12-31", "NIFTY2711225000PE", "PUT", 200.0, 150.0, -13000.0, 90.0,
+                     selection="Variant: prev-day volume >= 50,000", target=280.0, stop=152.0)
+    open_.update(signal_id=24, entry_underlying_price=25068.65, entry_time=ENTRY.isoformat(), exit_time=None,
+                 exit_reason=None, current_price=410.0)
+    stopped.update(signal_id=25, entry_underlying_price=25068.65, entry_time=ENTRY.isoformat(),
+                   exit_time=(ENTRY + timedelta(minutes=25)).isoformat(), exit_reason="STOP_LOSS_HIT")
+    return pd.DataFrame([open_, stopped])
+
+
+HISTORY = {
+    # target 380 / stop 240 at entry; hit at 385 -> 460 / 290, back below, hit 465 -> 540 / 380, then 410 now
+    24: {"target_move": 80.0, "stop_move": 60.0, "ratchets": [
+            {"time": ENTRY + timedelta(minutes=10), "price": 385.0, "target": 460.0, "stop": 290.0},
+            {"time": ENTRY + timedelta(minutes=25), "price": 465.0, "target": 540.0, "stop": 380.0}],
+         "quotes": _quotes([350, 385, 370, 455, 465, 410])},
+    25: {"target_move": 80.0, "stop_move": 48.0, "ratchets": [], "quotes": _quotes([190, 175, 160, 151, 150, 140])},
+}
+
+
+@pytest.fixture
+def history_client(monkeypatch):
+    monkeypatch.delenv("TECHNICAL_ANALYSIS_ALLOW_UNAUTHENTICATED", raising=False)
+    monkeypatch.setenv("TECHNICAL_ANALYSIS_API_KEY", "secret")
+    monkeypatch.setattr(dashboard, "load_live_executed_trades", lambda: (_history_trades(), ""))
+    seen = []
+    monkeypatch.setattr(trade_viewer, "load_trade_history", lambda ids: seen.append(sorted(ids)) or HISTORY)
+    client = create_app().test_client()
+    client.seen = seen
+    return client
+
+
+def _card(page, symbol):
+    return next(c for c in page.split('<details class="card">')[1:] if symbol in c.split("</summary>")[0])
+
+
+def _labels(card):
+    return [part.split("</dt>")[0] for part in card.split("<dt>")[1:]]
+
+
+def test_open_trade_shows_entry_and_current_nifty_below_their_prices(history_client):
+    page = history_client.get("/view/day/2026-12-31").get_data(as_text=True)
+    assert history_client.seen == [[24, 25]]
+    card = _card(page, "NIFTY2711225050CE")
+    labels = _labels(card)
+    assert labels[labels.index("Entry") + 1] == "Entry NIFTY"
+    assert labels[labels.index("Current") + 1] == "Current NIFTY"
+    assert "Exit NIFTY" not in labels
+    assert "<dd>25,068.65</dd>" in card and "<dd>25,075.00</dd>" in card  # latest quote's NIFTY
+
+
+def test_closed_trade_shows_exit_nifty_at_the_exit_quote(history_client):
+    card = _card(history_client.get("/view/day/2026-12-31").get_data(as_text=True), "NIFTY2711225000PE")
+    labels = _labels(card)
+    assert labels[labels.index("Exit") + 1] == "Exit NIFTY" and "Current NIFTY" not in labels
+    assert "<dd>25,074.00</dd>" in card  # the quote at 25 minutes (the exit), not the later one
+
+
+def test_chart_steps_the_target_and_stop_at_each_cascade_hit(history_client):
+    card = _card(history_client.get("/view/day/2026-12-31").get_data(as_text=True), "NIFTY2711225050CE")
+    chart = card.split('<svg class="chart"')[1].split("</svg>")[0]
+    assert chart.count("<polyline") == 1  # a single price line
+    target = chart.split('class="target" d="')[1].split('"')[0]
+    assert target.count("V") == 2  # moved up twice
+    assert ">T1<" in chart and ">T2<" in chart and chart.count('class="dot-hit"') == 2
+    assert "T 540" in chart and "SL 380" in chart  # the latest levels labelled
+    grid = chart.count('class="grid"')
+    assert 3 <= grid <= 4
+    times = [t.split(">")[1].split("<")[0] for t in chart.split('class="axis ')[1:]]
+    assert times[0] == "09:27" and times[1] == "09:57"  # entry and latest only: no 5-minute labels
+    assert "Latest" in chart
+
+
+def test_chart_marks_the_stop_exit(history_client):
+    card = _card(history_client.get("/view/day/2026-12-31").get_data(as_text=True), "NIFTY2711225000PE")
+    chart = card.split('<svg class="chart"')[1].split("</svg>")[0]
+    assert 'class="dot-stop"' in chart and "SL hit" in chart and ">T1<" not in chart
+    assert chart.count(",") - chart.count("points") > 0
+    points = chart.split('class="price" points="')[1].split('"')[0].split()
+    assert len(points) == 1 + 5 + 1  # entry, the quotes up to the exit, the exit fill
+
+
+def test_two_hour_marks_on_a_full_day():
+    row = pd.Series({"_signal_id": 1, "Entry Time": ENTRY, "Entry": 300.0, "Status": "CLOSED",
+                     "Exit Time": ENTRY + timedelta(hours=5, minutes=48), "Exit": 320.0, "Exit Reason": "EOD_FORCE_EXIT"})
+    quotes = [{"time": ENTRY + timedelta(minutes=5 * i), "price": 300.0 + i, "nifty": None} for i in range(1, 70)]
+    chart = trade_viewer._trade_chart(row, {1: {"target_move": None, "stop_move": None, "ratchets": [], "quotes": quotes}})
+    times = [t.split(">")[1].split("<")[0] for t in chart.split('class="axis ')[1:]]
+    assert times == ["09:27", "15:15", "12:00", "14:00"]  # 10:00 would overlap the entry label
+    assert 'class="target"' not in chart and 'class="dot-exit"' in chart
+
+
+def test_no_chart_without_quotes_and_no_history_means_no_nifty_rows(client):
+    row = pd.Series({"_signal_id": 1, "Entry Time": ENTRY, "Entry": 300.0, "Status": "OPEN"})
+    assert "No 5-minute price history" in trade_viewer._trade_chart(
+        row, {1: {"target_move": 1.0, "stop_move": 1.0, "ratchets": [], "quotes": []}})
+    page = client.get("/view/day/2026-12-28").get_data(as_text=True)
+    assert "NIFTY</dt>" not in page and "<svg" not in page
+
+
+def test_hover_readout_has_every_point_and_no_legend(history_client):
+    import html as _html
+    import json
+
+    page = history_client.get("/view/day/2026-12-31").get_data(as_text=True)
+    assert 'class="legend"' not in page and "<script>" in page
+    card = _card(page, "NIFTY2711225050CE")
+    pts = json.loads(_html.unescape(card.split('data-pts="')[1].split('"')[0]))
+    assert len(pts) == 7  # entry + six 5-minute quotes
+    assert pts[0][2:] == ["09:27", "300.00", "25,068.65", "Entry"]
+    assert pts[2][2:] == ["09:37", "385.00", "25,071.00", "T1 hit"]
+    stopped = json.loads(_html.unescape(_card(page, "NIFTY2711225000PE").split('data-pts="')[1].split('"')[0]))
+    assert stopped[-1][2:] == ["09:52", "150.00", "25,074.00", "SL hit"]

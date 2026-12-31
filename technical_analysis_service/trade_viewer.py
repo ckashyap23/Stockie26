@@ -11,12 +11,15 @@ The day's Net P&L at the top adds up every production trade of the day (both leg
 On a day the option-filter variant traded its own contract, the headline is the better of
 production and variant, labelled with which one.
 Laid out in one portrait column on every screen size: the day's net P&L and status on top, then one
-collapsed card per trade (option and its net P&L) that opens to every field.
+collapsed card per trade (option and its net P&L) that opens to every field, NIFTY at entry and
+exit (or now), and a chart of the option's 5-minute quotes with the target and stop as they cascaded.
 """
 from __future__ import annotations
 
 import html
-from datetime import date, datetime
+import json
+import math
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -25,19 +28,21 @@ from flask import Response, abort, redirect
 VIEW_PREFIX = "/view"
 DAY_PATH = f"{VIEW_PREFIX}/day"
 PRODUCTION = "Production"
+IST = ZoneInfo("Asia/Kolkata")
 
 # (column in prepare_trades_ui_dataframe, label on the page)
 FIELDS = [
     ("Status", "Status"), ("Option", "Option"),  # shown on the cards' summary and the day card, not as rows
     ("Direction", "Direction"), ("Prediction Strategy", "Prediction Strategy"), ("Qty", "Qty"), ("Lots", "Lots"),
-    ("Entry", "Entry"), ("Entry Time", "Entry Time"),
-    ("Current", "Current"),  # open trades only, in the place Exit takes once closed
-    ("Exit", "Exit"), ("Exit Time", "Exit Time"), ("Exit Reason", "Exit Reason"),
+    ("Entry", "Entry"), ("Entry NIFTY", "Entry NIFTY"), ("Entry Time", "Entry Time"),
+    ("Current", "Current"), ("Current NIFTY", "Current NIFTY"),  # open trades only, where Exit goes once closed
+    ("Exit", "Exit"), ("Exit NIFTY", "Exit NIFTY"), ("Exit Time", "Exit Time"), ("Exit Reason", "Exit Reason"),
     ("Target", "Target"), ("Stop", "Stop"), ("Gross PnL", "Gross P&L"), ("Charges", "Charges"),
 ]
 MONEY = {"Gross PnL", "Charges"}
 COUNTS = {"Qty", "Lots"}
-PRICES = {"Entry", "Exit", "Current", "Target", "Stop"}
+PRICES = {"Entry", "Exit", "Current", "Target", "Stop", "Entry NIFTY", "Current NIFTY", "Exit NIFTY"}
+OPEN_ONLY = {"Current", "Current NIFTY"}
 
 
 def day_url(base_url: str | None, trade_date: date) -> str | None:
@@ -70,11 +75,100 @@ def day_view(day: str) -> Response:
 
     df, error = dashboard.load_live_executed_trades()
     shown = dashboard.prepare_trades_ui_dataframe(df) if not df.empty else pd.DataFrame()
-    if not shown.empty:
+    if not shown.empty:  # same index as df: keep what the cards need beyond the table columns
+        for src, dst in (("signal_id", "_signal_id"), ("entry_underlying_price", "Entry NIFTY")):
+            if src in df.columns:
+                shown[dst] = df.loc[shown.index, src]
         shown = dashboard.newest_first(shown[shown["Trade Date"].astype(str) == trade_date.isoformat()])
         if "Selection" in shown.columns:  # production first, then the variant
             shown = shown.sort_values("Selection", key=lambda s: s != PRODUCTION, kind="stable").reset_index(drop=True)
-    return _page(trade_date, day_net_pnl(shown), _cards(shown), error)
+    history = load_trade_history(shown["_signal_id"].dropna().astype(int).tolist()) \
+        if "_signal_id" in shown.columns else {}
+    return _page(trade_date, day_net_pnl(shown), _cards(add_nifty_marks(shown, history), history), error)
+
+
+def load_trade_history(signal_ids: list[int]) -> dict[int, dict]:
+    """Per trade: its 5-minute quotes (PaperTradeQuote), cascade steps (RATCHET_TARGET events) and
+    the first target / stop moves. Never fails the page: on any error, no history."""
+    if not signal_ids:
+        return {}
+    try:
+        from technical_analysis_service.common.config import get_settings
+        from technical_analysis_service.data_manager.db.client_factory import get_database_client
+
+        db = get_database_client(get_settings())
+        db.connect()
+        try:
+            with db.conn.cursor() as cur:
+                cur.execute(
+                    'SELECT id, initial_target_move, initial_stop_move FROM "PaperExecutionSignal" WHERE id = ANY(%s)',
+                    (signal_ids,),
+                )
+                history = {int(r[0]): {"target_move": r[1], "stop_move": r[2], "quotes": [], "ratchets": []}
+                           for r in cur.fetchall()}
+                cur.execute(
+                    """SELECT paper_execution_signal_id, event_time, price,
+                              (payload_json->'cascade'->>'target_price')::float,
+                              (payload_json->'cascade'->>'stop_loss_price')::float
+                       FROM "PaperTradeEvent"
+                       WHERE paper_execution_signal_id = ANY(%s) AND event_type = 'RATCHET_TARGET'
+                       ORDER BY event_time, id""",
+                    (signal_ids,),
+                )
+                for sid, at, price, target, stop in cur.fetchall():
+                    history[int(sid)]["ratchets"].append(
+                        {"time": at, "price": price, "target": target, "stop": stop})
+                cur.execute('SELECT to_regclass(\'"PaperTradeQuote"\')')
+                if cur.fetchone()[0] is not None:
+                    cur.execute(
+                        """SELECT paper_execution_signal_id, quote_time, COALESCE(bid_price, last_price), underlying_price
+                           FROM "PaperTradeQuote" WHERE paper_execution_signal_id = ANY(%s)
+                           ORDER BY quote_time""",
+                        (signal_ids,),
+                    )
+                    for sid, at, price, nifty in cur.fetchall():
+                        history[int(sid)]["quotes"].append({"time": at, "price": price, "nifty": nifty})
+        finally:
+            db.close()
+        return history
+    except Exception as exc:  # noqa: BLE001 - the trades still show without their history
+        print(f"WARN trade history not loaded: {exc}")
+        return {}
+
+
+def add_nifty_marks(trades: pd.DataFrame, history: dict[int, dict]) -> pd.DataFrame:
+    """Current NIFTY (open: the latest quote's) and Exit NIFTY (closed: at the last quote up to the exit)."""
+    if trades.empty or "_signal_id" not in trades.columns:
+        return trades
+    out = trades.copy()
+    current, exit_ = [], []
+    for _, row in out.iterrows():
+        sid = row["_signal_id"]
+        quotes = [q for q in history.get(int(sid), {}).get("quotes", []) if q["nifty"] is not None] \
+            if pd.notna(sid) else []
+        closed = str(row.get("Status", "")).upper() == "CLOSED"
+        exit_time = _ts(row.get("Exit Time"))
+        if closed and exit_time is not None:
+            quotes = [q for q in quotes if _ts(q["time"]) <= exit_time]
+        last = quotes[-1]["nifty"] if quotes else None
+        current.append(None if closed else last)
+        exit_.append(last if closed else None)
+    out["Current NIFTY"] = current
+    out["Exit NIFTY"] = exit_
+    return out
+
+
+def _ts(value) -> pd.Timestamp | None:
+    """A UTC timestamp (naive values are IST, as everywhere in this project), or None."""
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return None
+    try:
+        ts = pd.Timestamp(value)
+    except (TypeError, ValueError):
+        return None
+    if pd.isna(ts):
+        return None
+    return (ts.tz_localize(IST) if ts.tzinfo is None else ts).tz_convert("UTC")
 
 
 def day_net_pnl(trades: pd.DataFrame) -> dict | None:
@@ -95,7 +189,7 @@ def day_net_pnl(trades: pd.DataFrame) -> dict | None:
             "status": "Open" if open_ else "Closed", "open": open_}
 
 
-def _cards(trades: pd.DataFrame) -> str:
+def _cards(trades: pd.DataFrame, history: dict[int, dict] | None = None) -> str:
     """One collapsible card per trade: collapsed it shows the option and its net P&L; open, every field."""
     if trades.empty:
         return '<p class="empty">No paper trades on this date.</p>'
@@ -110,15 +204,161 @@ def _cards(trades: pd.DataFrame) -> str:
         for col, label in FIELDS:
             if col in ("Option", "Status") or col not in trades.columns:
                 continue
-            text = "" if (col == "Current" and closed) else _fmt(col, row[col])
+            text = "" if (col in OPEN_ONLY and closed) else _fmt(col, row[col])
             if text:
                 fields.append(f'<div class="field"><dt>{html.escape(label)}</dt><dd>{text}</dd></div>')
         cards.append(
             '<details class="card"><summary>'
             f'<span class="option">{_fmt("Option", row.get("Option"))}{tag}</span>{net_html}'
-            f'</summary><dl>{"".join(fields)}</dl></details>'
+            f'</summary><dl>{"".join(fields)}</dl>{_trade_chart(row, history or {})}</details>'
         )
     return "".join(cards)
+
+
+# Chart geometry (SVG viewBox units); the SVG scales to the card's width.
+_W, _H = 440, 220
+_LEFT, _RIGHT, _TOP, _BOTTOM = 46, 378, 14, 178
+_BUCKET_HOURS = (10, 12, 14)  # 2-hour marks on the time axis, IST
+_STOP_EXITS = {"STOP_LOSS_HIT"}
+
+
+def _trade_chart(row, history: dict[int, dict]) -> str:
+    """One line of the option's 5-minute quotes (bid, as the monitor reads it), entry to exit or now,
+    with the target and stop as stepped dashed lines: each target hit moves both up (cascade)."""
+    sid = row.get("_signal_id")
+    trade = history.get(int(sid)) if sid is not None and pd.notna(sid) else None
+    entry_time, entry = _ts(row.get("Entry Time")), _num(row.get("Entry"))
+    if not trade or entry_time is None or entry is None:
+        return ""
+    closed = str(row.get("Status", "")).upper() == "CLOSED"
+    exit_time, exit_price = _ts(row.get("Exit Time")), _num(row.get("Exit"))
+    end = exit_time if closed and exit_time is not None else None
+    quotes = [(_ts(q["time"]), float(q["price"]), _num(q.get("nifty"))) for q in trade["quotes"]
+              if q["price"] is not None]
+    quotes = [(t, p, n) for t, p, n in quotes if t > entry_time and (end is None or t <= end)]
+    if len(quotes) < 2:
+        return ('<p class="chart-empty">No 5-minute price history for this trade '
+                '(kept from 31 Dec 2026 onwards).</p>')
+    # (time, price, NIFTY, what the point is) for the line and its hover readout
+    marks = [(entry_time, entry, _num(row.get("Entry NIFTY")), "Entry")] + [(t, p, n, "") for t, p, n in quotes]
+    if closed and exit_time is not None and exit_price is not None and exit_time >= marks[-1][0]:
+        marks.append((exit_time, exit_price, _num(row.get("Exit NIFTY")), "Exit"))
+    points = [(t, p) for t, p, _, _ in marks]
+    end = points[-1][0]
+
+    # Target / stop over time: the first levels at entry, then each cascade step.
+    steps = []
+    target_move, stop_move = _num(trade.get("target_move")), _num(trade.get("stop_move"))
+    if target_move is not None and stop_move is not None:
+        steps.append((entry_time, entry + target_move, max(0.0, entry - stop_move)))
+    hits = []
+    for r in trade["ratchets"]:
+        at = _ts(r["time"])
+        if at is None or at < entry_time or at > end:
+            continue
+        hits.append((at, _num(r["price"])))
+        if r["target"] is not None and r["stop"] is not None:
+            steps.append((at, float(r["target"]), float(r["stop"])))
+
+    values = [p for _, p in points] + [v for _, t, s in steps for v in (t, s)]
+    lo, hi = min(values), max(values)
+    pad = (hi - lo) * 0.06 or max(hi * 0.02, 1.0)
+    ticks = _nice_ticks(lo - pad, hi + pad)
+    y_lo, y_hi = min(ticks[0], lo - pad), max(ticks[-1], hi + pad)
+    t0, span = entry_time, max((end - entry_time).total_seconds(), 60.0)
+
+    def x(t):
+        return _LEFT + (t - t0).total_seconds() / span * (_RIGHT - _LEFT)
+
+    def y(v):
+        return _BOTTOM - (v - y_lo) / (y_hi - y_lo) * (_BOTTOM - _TOP)
+
+    out = [f'<svg class="chart" viewBox="0 0 {_W} {_H}" role="img" '
+           f'aria-label="Option price from entry to {"exit" if closed else "now"}, with target and stop">']
+    for v in ticks:  # 3-4 price gridlines
+        if y_lo <= v <= y_hi:
+            out.append(f'<line class="grid" x1="{_LEFT}" x2="{_RIGHT}" y1="{y(v):.1f}" y2="{y(v):.1f}"/>'
+                       f'<text class="axis" x="{_LEFT - 6}" y="{y(v) + 4:.1f}" text-anchor="end">{_short(v)}</text>')
+    for cls, idx in (("target", 1), ("stop", 2)):
+        if steps:
+            path = f"M{x(steps[0][0]):.1f},{y(steps[0][idx]):.1f}"
+            for at, *levels in steps[1:]:
+                path += f"H{x(at):.1f}V{y(levels[idx - 1]):.1f}"
+            path += f"H{_RIGHT}"
+            last = steps[-1][idx]
+            out.append(f'<path class="{cls}" d="{path}"/>'
+                       f'<text class="lvl {cls}-text" x="{_RIGHT + 4}" y="{y(last) + 4:.1f}">'
+                       f'{"T" if cls == "target" else "SL"} {_short(last)}</text>')
+    line = " ".join(f"{x(t):.1f},{y(p):.1f}" for t, p in points)
+    out.append(f'<polyline class="price" points="{line}"/>')
+    out.append(f'<circle class="dot-entry" cx="{x(entry_time):.1f}" cy="{y(entry):.1f}" r="3.5"/>')
+    for n, (at, price) in enumerate(hits, 1):
+        if price is None:
+            continue
+        out.append(f'<circle class="dot-hit" cx="{x(at):.1f}" cy="{y(price):.1f}" r="4.5"/>'
+                   f'<text class="hit-text" x="{x(at):.1f}" y="{y(price) - 8:.1f}" text-anchor="middle">T{n}</text>')
+    if closed:
+        reason = str(row.get("Exit Reason") or "")
+        cls = "dot-stop" if reason in _STOP_EXITS else "dot-hit" if reason == "TARGET_HIT" else "dot-exit"
+        out.append(f'<circle class="{cls}" cx="{x(points[-1][0]):.1f}" cy="{y(points[-1][1]):.1f}" r="4.5"/>')
+        if reason in _STOP_EXITS:
+            out.append(f'<text class="stop-text" x="{x(points[-1][0]) - 6:.1f}" y="{y(points[-1][1]) + 16:.1f}" '
+                       f'text-anchor="end">SL hit</text>')
+
+    # Time axis: entry and exit (or now) times, and the 2-hour marks between them.
+    axis_y = _BOTTOM + 16
+    out.append(f'<line class="base" x1="{_LEFT}" x2="{_RIGHT}" y1="{_BOTTOM}" y2="{_BOTTOM}"/>')
+    labels = [(_LEFT, _hhmm(entry_time), "start", "edge"), (_RIGHT, _hhmm(end), "end", "edge")]
+    day = entry_time.tz_convert(IST).normalize()
+    for hour in _BUCKET_HOURS:
+        mark = (day + timedelta(hours=hour)).tz_convert("UTC")
+        if entry_time < mark < end and _LEFT + 40 < x(mark) < _RIGHT - 40:
+            labels.append((x(mark), f"{hour:02d}:00", "middle", "bucket"))
+    for px, text, anchor, cls in labels:
+        out.append(f'<line class="tick" x1="{px:.1f}" x2="{px:.1f}" y1="{_BOTTOM}" y2="{_BOTTOM + 4}"/>'
+                   f'<text class="axis {cls}" x="{px:.1f}" y="{axis_y}" text-anchor="{anchor}">{text}</text>')
+    out.append(f'<text class="axis" x="{_LEFT}" y="{axis_y + 16}">Entry</text>'
+               f'<text class="axis" x="{_RIGHT}" y="{axis_y + 16}" text-anchor="end">'
+               f'{"Exit" if closed else "Latest"}</text>')
+    out.append(f'<g class="hover" visibility="hidden"><line x1="0" x2="0" y1="{_TOP}" y2="{_BOTTOM}"/>'
+               '<circle r="4.5" cx="0" cy="0"/></g>')
+    out.append("</svg>")
+    hit_names = {at: f"T{n} hit" for n, (at, _) in enumerate(hits, 1)}
+    readout = []
+    for t, p, n, what in marks:
+        label = what or hit_names.get(t, "")
+        if closed and t == end and str(row.get("Exit Reason") or "") in _STOP_EXITS:
+            label = "SL hit"
+        readout.append([round(x(t), 1), round(y(p), 1), _hhmm(t), f"{p:,.2f}",
+                        f"{n:,.2f}" if n is not None else "", label])
+    data = html.escape(json.dumps(readout, separators=(",", ":")), quote=True)
+    return (f'<div class="chart-wrap" data-pts="{data}">{"".join(out)}'
+            '<div class="tip" hidden></div></div>')
+
+
+def _nice_ticks(lo: float, hi: float, count: int = 4) -> list[float]:
+    """3-4 round price levels covering lo..hi."""
+    raw = (hi - lo) / (count - 1) if hi > lo else 1.0
+    mag = 10 ** math.floor(math.log10(raw))
+    step = next(m * mag for m in (1, 2, 2.5, 5, 10) if m * mag >= raw)
+    first = math.floor(lo / step) * step
+    ticks = [first + i * step for i in range(count + 1)]
+    while len(ticks) > 3 and ticks[-2] >= hi:
+        ticks.pop()
+    return ticks
+
+
+def _num(value) -> float | None:
+    num = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
+    return float(num) if pd.notna(num) else None
+
+
+def _short(value: float) -> str:
+    return f"{value:,.0f}" if abs(value) >= 100 else f"{value:,.1f}"
+
+
+def _hhmm(ts: pd.Timestamp) -> str:
+    return ts.tz_convert(IST).strftime("%H:%M")
 
 
 def _fmt(col: str, value) -> str:
@@ -167,7 +407,7 @@ def _page(trade_date: date, day: dict | None, body: str, error: str = "") -> Res
 <h1>Paper trades <span class="date">{trade_date.strftime("%a %d %b %Y")}</span></h1>
 {err}{_headline(day)}{body}
 <p class="foot">Paper trades only. Times in IST.</p>
-</main></body></html>"""
+</main><script>{SCRIPT}</script></body></html>"""
     response = Response(page, mimetype="text/html")
     response.headers["X-Robots-Tag"] = "noindex, nofollow"
     response.headers["Cache-Control"] = "no-store"
@@ -207,4 +447,48 @@ dl{margin:0;padding-bottom:6px}
 .field:last-child{border-bottom:0}
 dt{color:var(--muted)}
 dd{margin:0;text-align:right;font-weight:500}
+.chart-wrap{border-top:1px solid var(--line);padding:10px 0 12px;position:relative;touch-action:pan-y}
+.chart .hover line{stroke:#98a2b3;stroke-width:1;stroke-dasharray:2 3}
+.chart .hover circle{fill:#2563eb;stroke:#fff;stroke-width:2}
+.tip{position:absolute;top:2px;transform:translateX(-50%);background:#1f2937;color:#fff;border-radius:8px;
+padding:5px 9px;font-size:12px;line-height:1.35;white-space:nowrap;pointer-events:none;z-index:2}
+.tip b{font-weight:600}.tip span{color:#cbd5e1}
+.chart{width:100%;height:auto;display:block}
+.chart text{font-size:11px;fill:var(--muted)}
+.chart .grid{stroke:var(--line);stroke-width:1}
+.chart .base,.chart .tick{stroke:#98a2b3;stroke-width:1}
+.chart .price{fill:none;stroke:#2563eb;stroke-width:2;stroke-linejoin:round}
+.chart .target,.chart .stop{fill:none;stroke-width:1.5;stroke-dasharray:5 4}
+.chart .target{stroke:var(--pos)}.chart .stop{stroke:var(--neg)}
+.chart .target-text,.chart .hit-text{fill:var(--pos);font-weight:600}
+.chart .stop-text{fill:var(--neg);font-weight:600}
+.chart .dot-entry{fill:#2563eb}
+.chart .dot-hit{fill:var(--pos);stroke:#fff;stroke-width:1.5}
+.chart .dot-stop{fill:var(--neg);stroke:#fff;stroke-width:1.5}
+.chart .dot-exit{fill:#475467;stroke:#fff;stroke-width:1.5}
+.chart-empty{color:var(--muted);font-size:13px;border-top:1px solid var(--line);margin:0;padding:10px 0 12px}
 """
+
+# Hover / touch on a chart: the nearest 5-minute quote's time, option price and NIFTY.
+SCRIPT = """
+document.querySelectorAll('.chart-wrap[data-pts]').forEach(function (wrap) {
+  var pts = JSON.parse(wrap.dataset.pts), svg = wrap.querySelector('svg'), tip = wrap.querySelector('.tip');
+  var g = svg.querySelector('.hover'), line = g.querySelector('line'), dot = g.querySelector('circle');
+  function show(ev) {
+    var box = svg.getBoundingClientRect(), vx = (ev.clientX - box.left) * %d / box.width, best = pts[0];
+    pts.forEach(function (p) { if (Math.abs(p[0] - vx) < Math.abs(best[0] - vx)) best = p; });
+    line.setAttribute('x1', best[0]); line.setAttribute('x2', best[0]);
+    dot.setAttribute('cx', best[0]); dot.setAttribute('cy', best[1]);
+    g.setAttribute('visibility', 'visible');
+    tip.innerHTML = '<b>' + best[2] + (best[5] ? ' \u00b7 ' + best[5] : '') + '</b><br>Option \u20b9' + best[3]
+      + (best[4] ? '<br><span>NIFTY ' + best[4] + '</span>' : '');
+    tip.hidden = false;
+    var px = box.left - wrap.getBoundingClientRect().left + best[0] / %d * box.width, half = tip.offsetWidth / 2;
+    tip.style.left = Math.min(Math.max(px, half), wrap.clientWidth - half) + 'px';
+  }
+  function hide() { g.setAttribute('visibility', 'hidden'); tip.hidden = true; }
+  svg.addEventListener('pointermove', show);
+  svg.addEventListener('pointerdown', show);
+  svg.addEventListener('pointerleave', function (ev) { if (ev.pointerType === 'mouse') hide(); });
+});
+""" % (_W, _W)
